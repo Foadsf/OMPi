@@ -557,7 +557,7 @@ static void create_compute_pipeline(vk_gpu_t *gpu, vk_shader_t *shader,
 	/* (5) Set push constant range and pipeline layout info */
 	push_constant_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 	push_constant_range.offset = 0;
-	push_constant_range.size = sizeof(int);
+	push_constant_range.size = 2*sizeof(int);
 	pipeline_layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
 	pipeline_layout_info.setLayoutCount = 1;
 	pipeline_layout_info.pSetLayouts = &(shader->descriptor_set_layout);
