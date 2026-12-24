@@ -17,7 +17,8 @@ It is not Open MPI. **This is not their repository.** It is the 3.5.2 release pl
 ## Tested in December 2026
 
 * **Intel UHD Graphics 620, OpenCL (Intel driver 23.43) and Vulkan (Mesa 25.2.8):** 20 integer and floating-point types and typedef names, each used directly, in a called function and as `const`: 120 of 120 correct, 71 of 120 with only the first fix.
-* **Intel Iris Pro 5200, AMD Radeon R9 M370X, Vulkan:** the first fix only.
+* **Intel Iris Pro 5200, Vulkan (Mesa 25.2.8):** a small test of casts, `uint32_t`, `const` and a called function with all six fixes.
+* **AMD Radeon R9 M370X, Vulkan:** the first fix only.
 * **Intel HD 4400, Vulkan (Mesa 25.2.8):** the push constant fix, and a small test of casts and `uint32_t` with all six.
 
 OpenMP features on the UHD 620, results compared with the same sums done without OpenMP:
