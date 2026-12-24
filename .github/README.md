@@ -1,7 +1,7 @@
-# Unofficial OMPi fork: casts in Vulkan kernels
+# Unofficial OMPi fork: fixes for Vulkan kernels
 
 [OMPi](https://paragroup.cse.uoi.gr/wpsite/software/ompi/) is an OpenMP C compiler by the Parallel Processing Group of the University of Ioannina.
-It is not Open MPI. **This is not their repository.** It is the 3.5.2 release plus one fix, which was written by an AI (Claude) and tested on one laptop.
+It is not Open MPI. **This is not their repository.** It is the 3.5.2 release plus two small fixes, which were written by an AI (Claude) and tested on one or two laptops.
 
 ## What is different (branch `vulkan-fixes`)
 
@@ -18,6 +18,9 @@ GLSL, the language OMPi generates for Vulkan, only knows `float(i)`. The commit 
 
 **Tested** in December 2026: casts to `float`, `double`, `int`, `unsigned`, `unsigned char` and `long` on an Intel Iris Pro 5200, `float` casts on an AMD
 Radeon R9 M370X. **Not tested:** casts to pointers or `void`, other GPUs. **Still not working:** `uint32_t` and similar names in Vulkan kernels.
+
+The second fix, *Make room for both push constants*, is in `devices/vulkan/hostpart/vkgpu.c`. OMPi passes two integers to each kernel but told
+Vulkan about only one, which the Vulkan rules forbid. Tested on an Intel HD 4400, where kernels gave the right results before and after.
 
 ## Build
 
