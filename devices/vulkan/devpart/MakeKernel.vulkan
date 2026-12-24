@@ -1,0 +1,65 @@
+# MakeKernel.<modulename> is the Makefile "recipe" used to compile OpenMP 
+# kernels for the devices handled by module <modulename>.
+#
+# This Makefile is used as-is by ompicc, after first substituting any
+# @@OMPI_XXX@@ entries. Some of the available variables (see 
+# $rootdir/compiler/ompicc.c for a complete list):
+#
+# @@OMPI_MODULE@@     - the name of the module
+# @@OMPI_LIBDIR@@     - the installation directory of OMPi libraries; 
+#                       @@OMPI_LIBDIR@@/default is the directory where the main
+#                       runtime library is stored
+#                       @@OMPI_LIBDIR@@/devices/@@OMPI_MODULE@@ is the directory
+#                       where the module is stored
+# @@OMPI_KERNELFILE@@ - the name of the kernel parent source file
+# @@OMPI_KERNELID@@   - the ID of the kernel in the parent source file (00-99)
+# @@OMPI_OUTPUT@@     - the name of the executable file of the whole application
+# @@OMPI_CC@@         - the system compiler
+# @@OMPI_CFLAGS@@     - the compiler flags OMPi will use
+# @@OMPI_LDFLAGS@@    - the linker flags OMPi will use
+#
+# The makefile is responsible for discovering a device kernel, generated from
+# a parent source file named @@OMPI_KERNELFILE@@ (@@OMPI_KERNELFILE@@_dXX.c).
+
+# Where OMPi installed the module files
+LIBPATH = @@OMPI_LIBDIR@@/devices/@@OMPI_MODULE@@
+
+# The name of the module
+MODULE    = @@OMPI_MODULE@@
+
+# The name of the main executable
+RUNEXE    = @@OMPI_OUTPUT@@
+
+# OMPi installation directory
+OMPI_INSTALL_DIR = @@OMPI_LIBDIR@@
+
+# Filename without extension
+EXEFILENAME = $(basename $(RUNEXE))
+
+VK_OUTPUT_EXT = spv
+
+# Stuff
+KERNEL_ID  = @@OMPI_KERNELID@@
+KERNEL_FILE = @@OMPI_KERNELFILE@@
+KERNEL_SRC = $(patsubst %.c, %, $(KERNEL_FILE))_d$(KERNEL_ID)-vulkan.comp
+SHADERS	 = $(patsubst %.comp, %.$(VK_OUTPUT_EXT), $(KERNEL_SRC))
+
+# Compile the kernel files
+all: $(SHADERS)
+
+%.$(VK_OUTPUT_EXT): %.comp
+	@sed -i -e '/\<repl:devpart\.comp\>/r $(LIBPATH)/libdevpart.comp' -e '/\<repl:devpart\.comp\>/d' $<
+	@glslangValidator -V $< -o $@ > /dev/null
+
+clean-src:
+	@rm -rf $(KERNEL_SRC)
+
+clean-bins: 
+	@rm -rf $(KERNEL_BIN)
+
+clean:
+	@rm -rf $(KERNEL_SRC) $(KERNEL_BIN)
+
+# Force make to keep intemediate .$(VK_OUTPUT_EXT) files, so that we can remove them
+# explicitly silently.
+.PRECIOUS: %.$(VK_OUTPUT_EXT)

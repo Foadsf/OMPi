@@ -1,0 +1,22 @@
+#
+# MAL rules for the OpenCL module
+#
+
+flavors = [
+	"devpart-noomp",
+	"devpart-nored",
+	"devpart"
+]
+
+nodes = [
+	start = {
+		has(openmp),
+		true: omp,
+		false: "devpart-noomp"
+	},
+	omp = {
+		has(reduction),
+		true: "devpart", 
+		false: "devpart-nored"
+	}
+]

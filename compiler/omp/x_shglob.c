@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_shglob.c -- takes care of globals in the process model */
@@ -27,7 +27,7 @@
 #include <string.h>
 #include "ast_xform.h"
 #include "ast_copy.h"
-#include "x_types.h"
+#include "ast_types.h"
 #include "x_clauses.h"
 #include "symtab.h"
 #include "ompi.h"
@@ -54,6 +54,24 @@ void new_insertdummyinitvar(stentry orig)
 }
 
 
+/* Set of all user-marked external variables (process model only) 
+ */
+static set(vars) procext_vars = NULL; /* Process-external global variables */
+
+
+bool sgl_is_procextern(symbol var)
+{
+	return ( procext_vars ? (set_get(procext_vars, var) != NULL) : false );
+}
+
+
+void sgl_add_procextern(symbol var)
+{
+	if (!procext_vars) procext_vars = set_new(vars);
+	set_put_unique(procext_vars, var);
+}
+
+
 /* Takes all shared global variables and produces initialization code,
  * when compiling for the process model. Also, all global variables are
  * re-declared as pointers.
@@ -69,17 +87,23 @@ void sgl_fix_sglvars()
 	stentry e;
 	aststmt st;
 	astexpr initer;
-	struct timeval ts;
-	char    funcname[32];
 
 	if (!processmode || stab->scopelevel > 0) return; /* Must be in global scope */
 
 	for (e = stab->top; e; e = e->stacknext)
 	{
 		if (e->space != IDNAME || e->isthrpriv || decl_getkind(e->decl) == DFUNC ||
-		    e->key == Symbol("__ompi_defs__") ||
-		    speclist_getspec(e->spec, STCLASSSPEC, SPEC_extern) != NULL)
+		    e->key == Symbol("__ompi_defs__"))// ||
+		    //speclist_getspec(e->spec, STCLASSSPEC, SPEC_extern) != NULL)
 			continue;
+		/* extern variables: fix only procextern ones */
+		if (speclist_getspec(e->spec, STCLASSSPEC, SPEC_extern) != NULL)
+		{
+			if (sgl_is_procextern(e->key))
+				decl_topointer(e->decl);           /* change to pointer */
+			continue;
+		}
+
 		/* If there is an initializer, we have to change our plans:
 		 *     <specs> var = <init>
 		 * will be transformed to:
@@ -107,7 +131,7 @@ void sgl_fix_sglvars()
 		 * should NOT be transformed, as it will produce (wrongly) &(*var).
 		 */
 		st = FuncCallStmt(
-		       IdentName("ort_sglvar_allocate"),
+		       "_ort_sglvar_allocate",
 		       Comma3(
 		         CastedExpr(
 		           Casttypename(
@@ -121,8 +145,8 @@ void sgl_fix_sglvars()
 		         ),
 		         Sizeoftype(
 		           Casttypename(ast_spec_copy_nosc(e->spec),
-		                        xt_concrete_to_abstract_declarator(e->decl))),
-		         CastVoidStar(initer ? initer : numConstant(0))
+		                        ast_xt_concrete_to_abstract_declarator(e->decl))),
+		         CastVoidStar(initer ? initer : ZeroExpr())
 		       )
 		     );
 		bld_autoinits_add(st);                /* Add to auto inits */

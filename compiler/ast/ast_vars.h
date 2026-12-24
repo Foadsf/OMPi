@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_vars.h -- declare & analyze vars
@@ -40,7 +40,7 @@
  * clause: The OpenMP clause that set the attributes of the variable. A value 
  *         of OCNOCLAUSE forces the variable to be implicitly determined.
  * clsubt: The clause subtype (e.g. map type, reduction operator etc)
- * clmod:  The clause modifier (v45, e.g. always)
+ * clmods: The clause modifiers (v45, e.g. always)
  * ptr:    Unfortunately, it is unavoidable to use the plain set "vars" in some 
  *         cases where the "xlitems" set (below) should be utilized. For such 
  *         cases, ptr stores a pointer to the actual xlitem.
@@ -48,26 +48,30 @@
 struct varstruct {
 	ompclt_e    clause;    /* If OCNOCLAUSE => implicit variable */
 	ompclsubt_e clsubt;    /* E.g. map type, reduction operator etc */
-	ompclmod_e  clmod;     /* E.g. always (v45) */
+	intvec_t    clmods;    /* Copy of clause modifiers */
+	int         ismap;
+	int         ismapred;
 	void       *ptr;       /* General pointer; see explanation above */
 };
 SET_TYPE_DEFINE(vars, symbol, struct varstruct, 1031)
+extern void _varselemfree(setelem(vars) e); /* needed only for modifs vector */
 
 /* A set used in _analyze functions for extended list items (array sections) 
  * 
  * Explanation of the struct fields:
  * clause: The OpenMP clause it came from (or OCNOCLAUSE).
  * clsubt: The clause subtype (e.g. map type, reduction operator etc)
- * clmod:  The clause modifier (v45, e.g. always)
+ * clmods: The clause modifiers (v45, e.g. always)
  * xl:     The actual xlitem
  */
 struct xlistruct {
 	ompclt_e    clause;    /* E.g. map. reduction etc. (or OCNOCLAUSE) */
 	ompclsubt_e clsubt;    /* E.g. map type, reduction operator etc */
-	ompclmod_e  clmod;     /* E.g. always (v45) */
+	intvec_t    clmods;    /* Copy of clause modifiers */
 	ompxli      xl;        /* The actual xlitemt */
 };
 SET_TYPE_DEFINE(xlitems, symbol, struct xlistruct, 1031)
+extern void _xlitemselemfree(setelem(xlitems) e);/* needed for modifs vector */
 
 /* Explanation of the values of "vars" set:
  * ival: Used to remember variable attributes (e.g. the subtype of the clause
@@ -119,4 +123,5 @@ extern void       analyze_pointerize_decltarg_varsonly(aststmt t);
 extern void       analyze_pointerize_decltarg_varsfuncs(aststmt t);
 extern void       analyze_rename_vars(aststmt, set(vars), char *);
 extern set(vars) *analyze_used_vars(aststmt t);
+extern void ast_stmt_vars(aststmt t, void (*idh)(astexpr));
 #endif

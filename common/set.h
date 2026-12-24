@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* set.h */
@@ -43,8 +43,12 @@
  * the new set type while the second actually declares some supporting set 
  * structures and functions).
  * 
- * Then, to make a new set variable you use:
+ * Then, to declare a new set variable initialized to an empty set you use:
  *     set(NAME) setvariable = set_new(NAME);
+ *
+ * The following behaves like set_new() if setvariable is NULL, otherwise it
+ * drains an existing set and re-initializes it:
+ *     set_init(NAME, setvariable);
  *
  * If you want to iterate over all elements in a set you create a new
  * "setelem(NAME)" variable, use setvariable->first and then
@@ -69,8 +73,8 @@
  * 
  * set     set_new(NAME);
  * void    set_init(NAME, set);
- * void    set_drain(set);
- * void    set_free(set);
+ * void    set_drain(set); / set_drain_eff(set, perelemfreefunc);
+ * void    set_free(set); / set_free_eff(set, perelemfreefunc);
  * setelem set_put(set, key);
  * setelem set_put_unique(set, key);
  * setelem set_get(set, key);
@@ -80,6 +84,9 @@
  * int     set_size(set);
  * void    set_copy(set, set);  // to, from
  * void    set_copy_filtered(set, set, bool (*filter)(setelem));
+ * set     set_union(set, set);
+ * set     set_intersect(set, set);
+ * set     set_subtract(set, set);
  * 
  * THREAD SAFETY (ΝΟΤ!)
  * --------------------
@@ -88,12 +95,12 @@
  * single thread. Period.
  * 
  * However, multiple threads may declare and use their own private sets that 
- * are all of *the same type*. There is a catch here: for efficiency,  by 
+ * are all of *the same type*. There is a catch here: for efficiency, by 
  * default there is a simple recycling list *per set type* for set elements; 
  * this is by nature non-thread safe and produces race conditions even among 
  * threads that work on different set instances (of the same type).
  * 
- * We provide two more alternatives for cases were the same set type is to be 
+ * We provide two more alternatives for cases where the same set type is to be 
  * utilized by multiple threads: 
  *   a) element recycling lists specific to each set instance and 
  *   b) no recyling lists at all (plain malloc/free for set elements). 
@@ -103,10 +110,11 @@
  * concern.
  * 
  * Choose wisely.
- * 
  */
 
-
+#if defined(__GNUC__) || defined(__clang__) || defined(__INTEL_COMPILER)
+__attribute__((unused))  /* To avoid warnings of possibly usused function */
+#endif 
 static void *ssmalloc(int size)
 {
 	void *m;
@@ -126,6 +134,8 @@ static void *ssmalloc(int size)
  *                                                               *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#define DEFAULT_HASHTABLESIZE 97
+
 /**
  * SET_TYPE_DEFINE generates the structs and the prototypes for the functions.
  *
@@ -139,8 +149,9 @@ static void *ssmalloc(int size)
  *                      Use 'char' for nill
  * @param HASHTABLESIZE The size of the internal hash table. It must be a prime.
  *                      Good values are said to be in approximately equal
- *                      distance from two consecutive powers of two
- *                      (53, 97, 193, 389, 769, ...)
+ *                      distance from two consecutive powers of two (53, 97, 
+ *                      193, 389, 769, ...). Give `DEFAULT_HASHTABLE_SIZE'
+ *                      for a default hashtable size.
  */
 #define SET_TYPE_DEFINE(NAME, KEYTYPE, VALUETYPE, HASHTABLESIZE)               \
 typedef KEYTYPE NAME##setkey_t;        /* Typedef used by SET_TYPE_IMPLEMENT */\
@@ -175,22 +186,25 @@ typedef struct NAME##set_                                                      \
  * of this file) in order to call the actual functions of the set.             \
  */                                                                            \
 struct __##NAME##SETFUNCTIONS {                                                \
-    void          (*set_drain)        (NAME##set s);                           \
-    void          (*set_free)         (NAME##set s);                           \
-    NAME##setelem (*set_put)          (NAME##set s, KEYTYPE k);                \
-    NAME##setelem (*set_put_unique)   (NAME##set s, KEYTYPE k);                \
-    NAME##setelem (*set_get)          (NAME##set s, KEYTYPE k);                \
-    NAME##setelem (*set_remove)       (NAME##set s, KEYTYPE k);                \
-    NAME##setelem (*set_remove_all)   (NAME##set s, KEYTYPE k);                \
-    void          (*set_copy)         (NAME##set to, NAME##set from);          \
-    void          (*set_copy_filtered)(NAME##set to, NAME##set from,           \
-                                      bool (*filter)(NAME##setelem));          \
+    void          (*sdrain)        (NAME##set s, void (*eff)(NAME##setelem));  \
+    void          (*sfree)         (NAME##set s, void (*eff)(NAME##setelem));  \
+    NAME##setelem (*sput)          (NAME##set s, KEYTYPE k);                   \
+    NAME##setelem (*sput_unique)   (NAME##set s, KEYTYPE k);                   \
+    NAME##setelem (*sget)          (NAME##set s, KEYTYPE k);                   \
+    NAME##setelem (*sremove)       (NAME##set s, KEYTYPE k);                   \
+    NAME##setelem (*sremove_all)   (NAME##set s, KEYTYPE k);                   \
+    void          (*scopy)         (NAME##set to, NAME##set from);             \
+    void          (*scopy_filtered)(NAME##set to, NAME##set from,              \
+                                    bool (*filter)(NAME##setelem));            \
+    NAME##set     (*sintersect)    (NAME##set a, NAME##set b);                 \
+    NAME##set     (*ssubtract)     (NAME##set a, NAME##set b);                 \
+    NAME##set     (*sunion)        (NAME##set a, NAME##set b);                 \
 };                                                                             \
                                                                                \
 NAME##set      NAME##set_new();                                                \
 void           NAME##set_init(NAME##set *s);                                   \
-void           NAME##set_drain(NAME##set s);                                   \
-void           NAME##set_free(NAME##set s);                                    \
+void           NAME##set_drain(NAME##set s, void (*eff)(NAME##setelem));       \
+void           NAME##set_free(NAME##set s, void (*eff)(NAME##setelem));        \
 NAME##setelem  NAME##set_put(NAME##set s, KEYTYPE k);                          \
 NAME##setelem  NAME##set_put_unique(NAME##set s, KEYTYPE k);                   \
 NAME##setelem  NAME##set_get(NAME##set s, KEYTYPE k);                          \
@@ -198,7 +212,10 @@ NAME##setelem  NAME##set_remove(NAME##set s, KEYTYPE k);                       \
 NAME##setelem  NAME##set_remove_all(NAME##set s, KEYTYPE k);                   \
 void           NAME##set_copy(NAME##set to, NAME##set from);                   \
 void           NAME##set_copy_filtered(NAME##set to, NAME##set from,           \
-                                      bool (*filter)(NAME##setelem));
+                                      bool (*filter)(NAME##setelem));          \
+NAME##set      NAME##set_intersect(NAME##set a, NAME##set b);                  \
+NAME##set      NAME##set_subtract(NAME##set a, NAME##set b);                   \
+NAME##set      NAME##set_union(NAME##set a, NAME##set b);
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
@@ -291,7 +308,10 @@ static struct __##NAME##SETFUNCTIONS NAME##set__functions = {                  \
     NAME##set_remove,                                                          \
     NAME##set_remove_all,                                                      \
     NAME##set_copy,                                                            \
-    NAME##set_copy_filtered                                                    \
+    NAME##set_copy_filtered,                                                   \
+    NAME##set_intersect,                                                       \
+    NAME##set_subtract,                                                        \
+    NAME##set_union                                                            \
 };                                                                             \
                                                                                \
 static NAME##setelem NAME##Setelem(NAME##set s, NAME##setkey_t k,              \
@@ -330,11 +350,11 @@ void NAME##set_init(NAME##set *s)                                              \
     if (*s == NULL)                                                            \
         *s = NAME##set_new();                                                  \
     else                                                                       \
-        NAME##set_drain(*s);                                                   \
+        NAME##set_drain(*s, NULL);                                             \
 }                                                                              \
                                                                                \
 /* Empty out a set */                                                          \
-void NAME##set_drain(NAME##set s)                                              \
+void NAME##set_drain(NAME##set s, void (*freeelem)(NAME##setelem))             \
 {                                                                              \
     NAME##setelem e;                                                           \
     int i;                                                                     \
@@ -342,6 +362,8 @@ void NAME##set_drain(NAME##set s)                                              \
     {                                                                          \
         e = s->first;                                                          \
         s->first = e->next;                                                    \
+        if (freeelem)   /* user provided a per-element freeing function */     \
+          (*freeelem)(e);                                                      \
         free##NAME##setelem(e, s);                                             \
     }                                                                          \
     for (i = 0; i < NAME##htsize; i++)                                         \
@@ -350,16 +372,19 @@ void NAME##set_drain(NAME##set s)                                              \
     s->nelem = 0;                                                              \
 }                                                                              \
                                                                                \
-void NAME##set_free(NAME##set s)                                               \
+/* Empty out a set and also free the recycling queue and the set itself */     \
+void NAME##set_free(NAME##set s, void (*freeelem)(NAME##setelem))              \
 {                                                                              \
-    NAME##set_drain(s);                                                        \
+    NAME##set_drain(s, freeelem);                                              \
     if (s->__epool)   /* for per-instance element recyling */                  \
     {                                                                          \
        NAME##setelem e = s->__epool, ne;                                       \
        for (; e; e = ne)                                                       \
        {                                                                       \
            ne = e->next;                                                       \
-           free(e);        /* TODO: provide element-specific freeing */        \
+           if (freeelem)   /* user provided a per-element freeing function */  \
+             (*freeelem)(e);                                                   \
+           free(e);                                                            \
        }                                                                       \
     }                                                                          \
     free(s);                                                                   \
@@ -467,7 +492,7 @@ NAME##setelem NAME##set_remove_all(NAME##set s, NAME##setkey_t k)              \
                                                                                \
 void NAME##set_copy(NAME##set to, NAME##set from)                              \
 {                                                                              \
-    NAME##setelem e, new;                                                      \
+    NAME##setelem e;                                                           \
                                                                                \
     for (e = from->first; e; e = e->next)                                      \
         NAME##set_put(to, e->key)->value = e->value;                           \
@@ -483,6 +508,56 @@ void NAME##set_copy_filtered(NAME##set to, NAME##set from,                     \
         if ((*filter)(e))                                                      \
             NAME##set_put(to, e->key)->value = e->value;                       \
     }                                                                          \
+}                                                                              \
+                                                                               \
+/* This takes 0(n) (assuming search is O(1)), where n=min{size(a),size(b)} */  \
+NAME##set NAME##set_intersect(NAME##set a, NAME##set b)                        \
+{                                                                              \
+	NAME##setelem e;                                                             \
+	NAME##set     res;                                                           \
+                                                                               \
+	if (a->nelem > b->nelem)                    /* Determine smallest set */     \
+	{                                                                            \
+		res = a;                                                                   \
+		a = b;                                                                     \
+		b = res;                                                                   \
+	}                                                                            \
+	res = NAME##set_new();                                                       \
+	for (e = a->first; e; e = e->next)                                           \
+		if (NAME##set_get(b, e->key))     /* Include only if e is also in b */     \
+			NAME##set_put(res, e->key);                                              \
+	return res;                                                                  \
+}                                                                              \
+                                                                               \
+/* This takes 0(n), where n = size(a) */                                       \
+NAME##set NAME##set_subtract(NAME##set a, NAME##set b)                         \
+{                                                                              \
+	NAME##setelem e;                                                             \
+	NAME##set     res = NAME##set_new();                                         \
+	                                                                             \
+	for (e = a->first; e; e = e->next)                                           \
+		if (!NAME##set_get(b, e->key))   /* Add only if it does not belong to b */ \
+			NAME##set_put(res, e->key);                                              \
+	return res;                                                                  \
+}                                                                              \
+                                                                               \
+/* This takes 0(n+m), where n = size(a), m = size(b) */                        \
+NAME##set NAME##set_union(NAME##set a, NAME##set b)                            \
+{                                                                              \
+	NAME##setelem e;                                                             \
+	NAME##set     res;                                                           \
+                                                                               \
+	if (a->nelem < b->nelem)                       /* Determine largest set */   \
+	{                                                                            \
+		res = a;                                                                   \
+		a = b;                                                                     \
+		b = res;                                                                   \
+	}                                                                            \
+	res = NAME##set_new();                                                       \
+	NAME##set_copy(res, a);                       /* Add a as is */              \
+	for (e = b->first; e; e = e->next)            /* Check elements of set b */  \
+		NAME##set_put_unique(res, e->key);                                         \
+	return res;                                                                  \
 }
 
 
@@ -503,29 +578,41 @@ void NAME##set_copy_filtered(NAME##set to, NAME##set from,                     \
 
 /* Generic functions */
 #define set_drain(s) \
-   (assert((s) != NULL), (s)->__funcs->set_drain(s))
+   (assert((s) != NULL), (s)->__funcs->sdrain(s, NULL))
+#define set_drain_eff(s, eff) \
+   (assert((s) != NULL), (s)->__funcs->sdrain(s, eff))
 #define set_free(s) \
-   (assert((s) != NULL), (s)->__funcs->set_free(s), s = NULL)
+   (assert((s) != NULL), (s)->__funcs->sfree(s, NULL), s = NULL)
+#define set_free_eff(s, eff) \
+   (assert((s) != NULL), (s)->__funcs->sfree(s, eff), s = NULL)
 #define set_put(s, k) \
-   (assert((s) != NULL), (s)->__funcs->set_put(s, k))
+   (assert((s) != NULL), (s)->__funcs->sput(s, k))
 #define set_put_unique(s,k) \
-   (assert((s) != NULL), (s)->__funcs->set_put_unique(s,k))
+   (assert((s) != NULL), (s)->__funcs->sput_unique(s,k))
 #define set_get(s, k) \
-   (assert((s) != NULL), (s)->__funcs->set_get(s, k))
+   (assert((s) != NULL), (s)->__funcs->sget(s, k))
 #define set_remove(s, k) \
-   (assert((s) != NULL), (s)->__funcs->set_remove(s, k))
+   (assert((s) != NULL), (s)->__funcs->sremove(s, k))
 #define set_remove_all(s,k) \
-   (assert((s) != NULL), (s)->__funcs->set_remove_all(s,k))
+   (assert((s) != NULL), (s)->__funcs->sremove_all(s,k))
 #define set_isempty(s) \
    (assert((s) != NULL), (s)->nelem == 0)
 #define set_size(s) \
    (assert((s) != NULL), (s)->nelem)
 #define set_copy(to, from) \
    (assert((to) != NULL), assert((from) != NULL), \
-    (to)->__funcs->set_copy(to, from))
+    (to)->__funcs->scopy(to, from))
 #define set_copy_filtered(to, from, filter) \
    (assert((to) != NULL), assert((from) != NULL), \
-    (to)->__funcs->set_copy_filtered(to, from, filter))
-
+    (to)->__funcs->scopy_filtered(to, from, filter))
+#define set_intersect(a, b) \
+   (assert((a) != NULL), assert((b) != NULL), \
+    (a)->__funcs->sintersect(a, b))
+#define set_subtract(a, b) \
+   (assert((a) != NULL), assert((b) != NULL), \
+    (a)->__funcs->ssubtract(a, b))
+#define set_union(a, b) \
+   (assert((a) != NULL), assert((b) != NULL), \
+    (a)->__funcs->sunion(a, b))
 
 #endif /* __SET_H__ */

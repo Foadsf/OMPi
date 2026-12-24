@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_sections.h */
@@ -27,6 +27,9 @@
 
 #include "ast.h"
 
+extern void _sections_xform(aststmt *t, bool use_alt_codegen);
+
+extern void xform_section(aststmt *t);
 extern void xform_sections(aststmt *t);
 
 #endif

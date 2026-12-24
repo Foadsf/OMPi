@@ -17,13 +17,17 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 #include "ast_gv.h"
 #include "ompi.h"
 
 void ast_expr_gviz_doc(astexpr tree, char *progstr)
+{
+}
+
+void ast_decl_gviz_doc(astdecl tree, char *progstr)
 {
 }
 

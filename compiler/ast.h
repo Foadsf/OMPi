@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* AST - the Abstract Syntax Tree */
@@ -25,7 +25,7 @@
 #ifndef __AST_H__
 #define __AST_H__
 
-#include <stdio.h>
+#include "assorted.h"
 
 /* Predefine them because they are mutually recursive & they are used in
  * our include files, too.
@@ -40,22 +40,33 @@ typedef struct ompclause_ *ompclause; /* OpenMP clause */
 typedef struct ompxli_    *ompxli;    /* Extended list items (array sections) */
 typedef struct omparrdim_ *omparrdim;
 
-typedef struct oxclause_ *oxclause;    /* OMPi-extension clause */
-typedef struct oxcon_    *oxcon;       /* -"- construct */
-typedef struct oxdir_    *oxdir;       /* -"- directive */
+typedef struct oxclause_  *oxclause;    /* OMPi-extension clause */
+typedef struct oxcon_     *oxcon;       /* -"- construct */
+typedef struct oxdir_     *oxdir;       /* -"- directive */
 
 #include "symtab.h"
 
-/* Create the child->parent links in the finalized AST.
- * It works, of course, only for statement nodes.
- */
-extern void ast_stmt_parent(aststmt parent, aststmt t);
-extern void ast_parentize(aststmt tree);
+/* Must be called in the very beginning */
+extern void ast_initomp();
 
+/* Create the child->parent links in the finalized AST.
+ * It works, of course, only for statement nodes (plus OMP directives/clauses).
+ */
+extern void ast_parentize(aststmt tree);
+extern void ast_parentize_shallow(aststmt t);
+extern void ast_stmt_parent(aststmt parent, aststmt t);
+extern void ast_ompclause_parent(ompdir parent, ompclause t);
+extern void ast_oxclause_parent(oxdir parent, oxclause t);
+
+/* Replace a statement with another statement in-place */
+extern void ast_stmt_in_place_replace(aststmt s, aststmt with, bool freewith);
+/* Migrate a statement to a new statement; the original stays as-is, in-place */
+extern aststmt ast_stmt_in_place_migrate(aststmt s);
 /* Add a statement before another statement in-place */
-void ast_stmt_prepend(aststmt where, aststmt what);
+extern void ast_stmt_in_place_prepend(aststmt where, aststmt what);
 /* Add a statement after another statement in-place */
-void ast_stmt_append(aststmt where, aststmt what);
+extern void ast_stmt_in_place_append(aststmt where, aststmt what);
+
 /* Given any statement, get the function node it belongs to */
 extern aststmt ast_get_enclosing_function(aststmt t);
 /* Inserts a statement after the declaration section in a compound */
@@ -63,7 +74,11 @@ extern void ast_compound_insert_statement(aststmt tree, aststmt t);
 /* Transforms a BlockList tree to an equivallent right-ward path */
 extern void ast_linearize(aststmt tree);
 /* Prepends a specifier to a declaration or function definition statement */
-extern void ast_declordef_addspec(aststmt orig, astspec spec);
+extern void ast_stmt_declordef_addspec(aststmt orig, astspec spec);
+/* Prepends a specifier to a declaration */
+extern void ast_decl_addspec(astdecl orig, astspec spec);
+
+extern void ast_search_omp(char *substr);
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
@@ -105,11 +120,12 @@ struct astexpr_
 #define UOP_lnot        4
 #define UOP_sizeof      5
 #define UOP_sizeoftype  6
-#define UOP_inc         7
-#define UOP_dec         8
-#define UOP_paren       9          /* (expr) */
-#define UOP_typetrick   10
-extern char *UOP_symbols[11];
+#define UOP_alignoftype 7
+#define UOP_inc         8
+#define UOP_dec         9
+#define UOP_paren       10          /* (expr) */
+#define UOP_typetrick   11
+extern char *UOP_symbols[12];
 
 #define BOP_shl     0
 #define BOP_shr     1
@@ -149,7 +165,7 @@ extern char *ASS_symbols[11];
  */
 extern astexpr Astexpr(enum exprtype type, astexpr left, astexpr right);
 extern astexpr Identifier(symbol s);
-extern astexpr Constant(char *s);
+extern astexpr Constant(char *fmt, ...);
 extern astexpr numConstant(int n);
 extern astexpr String(char *s);
 extern astexpr DotField(astexpr e, symbol s);
@@ -160,6 +176,7 @@ extern astexpr ConditionalExpr(astexpr cond, astexpr t, astexpr f);
 extern astexpr DotDesignator(symbol s);
 extern astexpr CastedExpr(astdecl d, astexpr e);
 extern astexpr Sizeoftype(astdecl d);
+extern astexpr Alignoftype(astdecl d);
 extern astexpr TypeTrick(astdecl d);
 #define        ArrayIndex(a,b)           Astexpr(ARRAYIDX,a,b)
 #define        FunctionCall(a,b)         Astexpr(FUNCCALL,a,b)
@@ -184,7 +201,9 @@ extern astexpr TypeTrick(astdecl d);
                                            ), \
                                            a \
                                          )
-#define        NullExpr()                CastVoidStar(numConstant(0))
+#define        ZeroExpr()                numConstant(0)
+#define        OneExpr()                 numConstant(1)
+#define        NullExpr()                CastVoidStar(ZeroExpr())
 #define        Deref(a)                  UnaryOperator(UOP_star,a)
 #define        DerefParen(a)             Deref(Parenthesis(a))
 
@@ -224,12 +243,12 @@ extern int expr_list_cardinality(astexpr expr);
  */
 
 /* Specifier keywords/subtypes */
-#define SPEC_typedef     1
+#define SPEC_typedef     1        /* Storage class specifiers */
 #define SPEC_extern      2
 #define SPEC_static      3
 #define SPEC_auto        4
 #define SPEC_register    5
-#define SPEC_void        6
+#define SPEC_void        6        /* Type specifiers */
 #define SPEC_char        7
 #define SPEC_short       8
 #define SPEC_int         9
@@ -244,7 +263,7 @@ extern int expr_list_cardinality(astexpr expr);
 #define SPEC_struct      18
 #define SPEC_union       19
 #define SPEC_enum        20
-#define SPEC_const       21
+#define SPEC_const       21       /* Type qualifiers */
 #define SPEC_restrict    22
 #define SPEC_volatile    23
 #define SPEC_inline      24
@@ -255,23 +274,23 @@ extern char *SPEC_symbols[28];
 
 /* All declaration specifier node types */
 enum spectype { SPEC = 1, STCLASSSPEC, USERTYPE, SUE, ENUMERATOR, SPECLIST,
-                ATTRSPEC } ;
+                ATTRSPEC, ASMNAMESPEC, TYPEOFEXPR, TYPEOFTYPE } ;
 
 struct astspec_
 {
 	enum spectype type;
 	int           subtype;
-	symbol        name;        /* For SUE/enumlist name/user types */
-	astspec       body;        /* E.g. for SUE fields, lists */
-	astspec       sueattr;     /* For SUE attributes */
+	symbol        name;     /* For SUE/enumlist name/user types */
+	astspec       body;     /* E.g. for SUE fields, lists */
+	astspec       sueattr;  /* For SUE attributes */
 	union
 	{
-		astexpr     expr;        /* For enum list */
-		astspec     next;        /* For Lists */
-		astdecl     decl;        /* For structure specifiers (the fields) */
-		char        *txt;        /* For attributes (verbatim text) */
+		astexpr     expr;     /* For enum list and typeof */
+		astspec     next;     /* For lists */
+		astdecl     decl;     /* For structure specifiers (the fields) and typeof */
+		char        *txt;     /* For attributes (verbatim text) */
 	} u;
-	int    l, c;               /* Location in file (line, column) */
+	int    l, c;            /* Location in file (line, column) */
 	symbol file;
 };
 
@@ -281,6 +300,9 @@ extern astspec Specifierlist(int type, astspec e, astspec l);
 extern astspec SUdecl(int type, symbol sym, astdecl decl, astspec attr);
 extern astspec Enumdecl(symbol sym, astspec body, astspec attr);
 extern astspec AttrSpec(char *s);
+extern astspec AsmNameSpec(char *s);
+extern astspec TypeofExpr(astexpr e); 
+extern astspec TypeofType(astdecl d);
 #define        Declspec(type)          Specifier(SPEC,type,NULL,NULL)
 #define        StClassSpec(type)       Specifier(STCLASSSPEC, type, NULL, NULL)
 #define        Usertype(sym)           Specifier(USERTYPE,0,sym,NULL)
@@ -302,7 +324,7 @@ extern astspec AttrSpec(char *s);
 enum decltype { DIDENT = 1, DPAREN, DARRAY, DFUNC, DINIT,
                 DECLARATOR, ABSDECLARATOR, DPARAM, DELLIPSIS, DBIT,
                 DSTRUCTFIELD, DCASTTYPE, DLIST
-              } ;
+              };
 
 struct astdecl_
 {
@@ -310,6 +332,8 @@ struct astdecl_
 	int           subtype;
 	astdecl       decl;     /* For initlist,initializer,declarator */
 	astspec       spec;     /* For pointer declarator */
+	astspec       postspec; /* For declarators; stores post-declarator attributes 
+		                         and/or assembler names */
 	union
 	{
 		symbol      id;       /* Identifiers */
@@ -340,6 +364,18 @@ extern astdecl Declanylist(int subtype, astdecl l, astdecl e);
 #define        ParamList(l,e)            Declanylist(DECL_paramlist,l,e)
 #define        StructfieldDecl(s,d)      Decl(DSTRUCTFIELD,0,d,s)
 #define        StructfieldList(l,e)      Declanylist(DECL_fieldlist,l,e)
+#define Struct2(a,b)       StructfieldList((a),(b))
+#define Struct3(a,b,c)       Struct2((a),Struct2((b),(c)))
+#define Struct4(a,b,c,d)     Struct2(Struct2((a),(b)),Struct2((c),(d)))
+#define Struct5(a,b,c,d,e)   Struct2(Struct2((a),(b)),Struct3((c),(d),(e)))
+#define Struct6(a,b,c,d,e,f) Struct2(Struct3((a),(b),(c)),Struct3((d),(e),(f)))
+#define Struct7(a,b,c,d,e,f,g)\
+                          Struct2(Struct3((a),(b),(c)),Struct4((d),(e),(f),(g)))
+#define Struct8(a,b,c,d,e,f,g,h)\
+                      Struct2(Struct4((a),(b),(c),(d)),Struct4((e),(f),(g),(h)))
+#define Struct9(a,b,c,d,e,f,g,h,i)\
+                  Struct2(Struct4((a),(b),(c),(d)),Struct5((e),(f),(g),(h),(i)))
+
 
 /*
  * Stuff related to declarated symbols
@@ -427,7 +463,6 @@ struct aststmt_
 	symbol file;
 };
 
-
 /* All statement subtypes */
 #define SGOTO        1    /* Jumps */
 #define SBREAK       2
@@ -445,8 +480,8 @@ struct aststmt_
 
 extern aststmt Statement(enum stmttype type, int subtype, aststmt body);
 extern aststmt Jumpstatement(int subtype, astexpr expr);
-extern aststmt Iterationstatement(int subtype,
-                                  aststmt init, astexpr cond, astexpr incr, aststmt body);
+extern aststmt Iterationstatement(int subtype, aststmt init, astexpr cond,
+                                  astexpr incr, aststmt body);
 extern aststmt Selectionstatement(int subtype,
                                   astexpr cond, aststmt body, aststmt elsebody);
 extern aststmt LabeledStatement(int subtype, symbol l, astexpr e, aststmt st);
@@ -476,19 +511,28 @@ extern aststmt AsmStmt(int subtype, astspec qual, char *tpl,
 #define Compound(a)              Statement(COMPOUND,0,a)
 /* Common cases */
 #define AssignStmt(to, from)     Expression(Assignment(to, ASS_eq, from))
-#define FuncCallStmt(a,b)        Expression(FunctionCall(a,b))
+#define FuncCallStmt(a,b)        Expression(FunctionCall(IdentName(a),b))
 
 #define Block2(a,b)         BlockList((a),(b))
 #define Block3(a,b,c)       Block2((a),Block2((b),(c)))
 #define Block4(a,b,c,d)     Block2(Block2((a),(b)),Block2((c),(d)))
 #define Block5(a,b,c,d,e)   Block2(Block2((a),(b)),Block3((c),(d),(e)))
 #define Block6(a,b,c,d,e,f) Block2(Block3((a),(b),(c)),Block3((d),(e),(f)))
+#define Block7(a,b,c,d,e,f,g)\
+                             Block2(Block3((a),(b),(c)),Block4((d),(e),(f),(g)))
+#define Block8(a,b,c,d,e,f,g,h)\
+                         Block2(Block4((a),(b),(c),(d)),Block4((e),(f),(g),(h)))
+#define Block9(a,b,c,d,e,f,g,h,i)\
+                     Block2(Block4((a),(b),(c),(d)),Block5((e),(f),(g),(h),(i)))
 
 #define BasicAsm(q,t)           AsmStmt(SDEFAULT,q,t,NULL,NULL,NULL,NULL)
 #define XtendAsm(q,t,o,i,c)     AsmStmt(SXTENDED,q,t,o,i,c,NULL)
 #define XtendAsmGoto(t,i,c,l)   AsmStmt(SGOTO,NULL,t,NULL,i,c,l)
 #define XAsmOperand(i,c,v)      AsmOp(i,c,v,NULL,NULL)
 #define XAsmOpList(l,n)         AsmOp(NULL,NULL,NULL,n,l)
+
+/* Handy macro to get the omp directive */
+#define OmpStmtDir(t) ((t)->u.omp->directive)
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
@@ -511,17 +555,24 @@ typedef enum clausetype
 	/* OpenMP 3.0 */
 	OCUNTIED, OCCOLLAPSE,
 	/* OpenMP 3.1 */
-	OCFINAL, OCMERGEABLE,
+	OCFINAL, OCMERGEABLE, OCREAD, OCWRITE, OCUPDATE, OCCAPTURE, OCSEQCST,
 	/* OpenMP 4.0 */
 	OCPROCBIND, OCMAP, OCDEVICE, OCTO, OCFROM, OCPARALLEL, OCSECTIONS, OCFOR,
-	OCTASKGROUP, OCDEPEND, OCNUMTEAMS, OCTHREADLIMIT,
+	OCTASKGROUP, OCDEPEND, OCNUMTEAMS, OCTHREADLIMIT, OCDISTSCHEDULE,
 	/* OpenMP 4.5 */
 	OCHINT, OCPRIORITY, OCISDEVPTR, OCUSEDEVPTR, OCTHREADS, OCLINK,
 	OCDEFAULTMAP, OCORDEREDNUM,
-	/* Clause added for Aggelo's auto scoping */
-	OCAUTO 
+	/* OpenMP 5.0 */
+	OCINREDUCTION, OCTASKREDUCTION, OCREVERSEOFFLOAD, OCUNIFIEDADDRESS, 
+	OCUNIFIEDSHAREDMEMORY, OCATOMICDEFAULTMEMORDER,
+	OCDYNAMICALLOCATORS, OCEXT, OCACQREL, OCACQUIRE, OCRELEASE, OCRELAXED,
+	/* OpenMP 5.1 */
+	OCFILTER, OCCOMPARE, OCWEAK, OCFAIL, OCAT, OCSEVERITY, OCMESSAGE,
+	/* OMPi extensions */
+	OCAUTO, OCTAG, 
+	/* new-clause.sh:clauses */
+	OCLASTCLAUSE
 } ompclt_e;
-extern char *clausenames[];
 
 /* Clause subtypes */
 typedef enum clausesubt
@@ -531,12 +582,16 @@ typedef enum clausesubt
 	OC_plus, OC_times, OC_minus, OC_band, OC_bor, OC_xor, OC_land, OC_lor,
 	OC_affinity, OC_auto, OC_min, OC_max,
 	/* OpenMP 4.0 */
-	OC_bindmaster, OC_bindclose, OC_bindspread, OC_alloc, OC_to, OC_from,
+	/* Deprecated @ 5.1 OC_bindmaster, */ 
+	OC_bindclose, OC_bindspread, OC_alloc, OC_to, OC_from,
 	OC_tofrom, OC_in, OC_out, OC_inout,
 	/* OpenMP 4.5 */
 	OC_source, OC_sink, OC_release, OC_delete,
+	/* OpenMP 5.0 */
 	/* OpenMP 5.1 */
-	OC_bindprimary
+	OC_bindprimary, OC_seq_cst, OC_acq_rel, OC_relaxed, OC_acquire,
+	OC_compilation, OC_execution, OC_fatal, OC_warning, 
+	OC_lastclsubt
 } ompclsubt_e;
 extern char *clausesubs[];
 
@@ -545,11 +600,27 @@ typedef enum clausemodt
 {
 	OCM_none = 0,  /* never change this */
 	/* OpenMP 4.5 modifiers */
-	OCM_always, OCM_monotonic, OCM_nonmonotonic, OCM_simd,
-	OCM_parallel, OCM_task, OCM_target, OCM_targetdata,
-	OCM_targetenterdata, OCM_targetexitdata, OCM_targetupdate, OCM_cancel
+	OCM_always, OCM_monotonic, OCM_nonmonotonic, OCM_simd, OCM_task, 
+	/* OpenMP 5.0 modifiers */
+	OCM_default, OCM_inscan,
+	/* OpenMP 6.0 modifiers */
+	OCM_directivename,       /* The directive id is @ the high 16 bits */
+	OCM_reductionid,         /* The reduction operation is @ the high 16 bits */
+	OCM_maptype,             /* The map type is @ the high 16 bits */
+	OCM_lastclmod
 } ompclmod_e;
 extern char *clausemods[];
+
+#define DirnameModifier(dir)       (OCM_directivename | ((dir) << 16))
+#define ReductionidModifier(id)    (OCM_reductionid | ((id) << 16))
+#define MaptypeModifier(mt)        (OCM_maptype | ((mt) << 16))
+#define UnpackModifier(mod)        ((mod) >> 16)
+#define IsDirnameModifier(mod)     (((mod) & 0x0FFFF) == OCM_directivename)
+#define IsReductionidModifier(mod) (((mod) & 0x0FFFF) == OCM_reductionid)
+#define IsMaptypeModifier(mod)     (((mod) & 0x0FFFF) == OCM_maptype)
+#define HasModifier(cl,mod) intvec_contains((cl)->modifs, mod)
+#define HasDirnameModifierFor(cl,dir) \
+            intvec_contains((cl)->modifs, DirnameModifier(dir))
 
 /* Extended list items (plain identifier or array section) */
 enum ompxli_type { OXLI_IDENT, OXLI_ARRSEC };
@@ -570,12 +641,12 @@ struct ompxli_
 	int    l, c;                /* Location in file (line, column) */
 	symbol file;
 };
-	
+
 struct ompclause_
 {
 	ompclt_e    type;
 	ompclsubt_e subtype;
-	ompclmod_e  modifier;        /* Added in OpenMP4.5 */
+	intvec_t    modifs;          /* Since v6.0 clauses have a list of modifiers */
 	ompdir      parent;          /* The directive the clause belongs to */
 	union
 	{
@@ -587,93 +658,159 @@ struct ompclause_
 			ompclause elem;
 			ompclause next;
 		} list;
+		struct
+		{
+			astexpr expr1;
+			astexpr expr2;
+		} x2;
 	} u;
 	int    l, c;                 /* Location in file (line, column) */
 	symbol file;
+	symbol s;                    /* For #requires ext_* clauses */
 };
 
-ompclause OmpClause(ompclt_e typ, ompclsubt_e subtype, ompclmod_e mod,
-                    astexpr expr, astdecl vlist);
+ompclause OmpClause(ompclt_e typ, ompclsubt_e subtype, astexpr expr, 
+                    astdecl vlist);
+ompclause MessageClause(char *msg);
+ompclause OmpExtClause(symbol s);
 ompclause OmpClauseList(ompclause next, ompclause elem);
-ompclause OmpXlistClause(ompclt_e typ, ompclsubt_e subt, ompclmod_e mod, 
-                         ompxli xlist);
+ompclause OmpX2Clause(ompclt_e type, ompclsubt_e subtype,astexpr x1,astexpr x2);
+ompclause OmpXlistClause(ompclt_e typ, ompclsubt_e subt, ompxli xlist);
 omparrdim OmpArrDim(astexpr lb, astexpr len);
 ompxli    OmpXLItem(enum ompxli_type type, symbol id, omparrdim dim);
-#define VarlistClause(type,varlist) OmpClause(type,0,OCM_none,NULL,varlist)
-#define DefaultClause(what)         OmpClause(OCDEFAULT,what,OCM_none,NULL,NULL)
-#define PlainClause(type)           OmpClause(type,0,OCM_none,NULL,NULL)
-#define IfClause(expr,mod)          OmpClause(OCIF,0,mod,expr,NULL)
-#define NumthreadsClause(expr)      OmpClause(OCNUMTHREADS,0,OCM_none,expr,NULL)
-#define ScheduleClause(kind,mod,xp) OmpClause(OCSCHEDULE,kind,mod,xp,NULL)
-#define CollapseClause(num)         OmpClause(OCCOLLAPSE,num,OCM_none,NULL,NULL)
-#define FinalClause(expr)           OmpClause(OCFINAL,0,OCM_none,expr,NULL)
+#define VarlistClause(type,varlist) OmpClause(type,0,NULL,varlist)
+#define DefaultClause(what)         OmpClause(OCDEFAULT,what,NULL,NULL)
+#define PlainClause(type)           OmpClause(type,0,NULL,NULL)
+#define IfClause(expr)              OmpClause(OCIF,0,expr,NULL)
+#define NumthreadsClause(expr)      OmpClause(OCNUMTHREADS,0,expr,NULL)
+#define DistScheduleClause(k,xp)    OmpClause(OCDISTSCHEDULE,k,xp,NULL)
+#define ScheduleClause(kind,xp)     OmpClause(OCSCHEDULE,kind,xp,NULL)
+#define CollapseClause(num)         OmpClause(OCCOLLAPSE,num,NULL,NULL)
+#define FinalClause(expr)           OmpClause(OCFINAL,0,expr,NULL)
 /* OpenMP V4.0 */
-#define ReductionClause(op,xlist)   OmpXlistClause(OCREDUCTION,op,0,xlist)
-#define ProcBindClause(what)        OmpClause(OCPROCBIND,what,0,NULL,NULL)
-#define DeviceClause(expr)          OmpClause(OCDEVICE,0,OCM_none,expr,NULL)
+#define ReductionClause(op,xlist)   OmpXlistClause(OCREDUCTION,op,xlist)
+#define ProcBindClause(what)        OmpClause(OCPROCBIND,what,NULL,NULL)
+#define DeviceClause(expr)          OmpClause(OCDEVICE,0,expr,NULL)
 #define ArraySection(id,dim)        OmpXLItem(OXLI_ARRSEC,id,dim)
 #define PlainXLI(id)                OmpXLItem(OXLI_IDENT,id,NULL)
-#define DependClause(way,xlist)     OmpXlistClause(OCDEPEND,way,OCM_none,xlist)
-#define MapClause(type,mod,xlist)   OmpXlistClause(OCMAP,type,mod,xlist)
-#define UpdateClause(type,xlist)    OmpXlistClause(type,OC_DontCare,0,xlist)
-#define NumteamsClause(expr)        OmpClause(OCNUMTEAMS,0,OCM_none,expr,NULL)
-#define ThreadlimitClause(expr)     OmpClause(OCTHREADLIMIT,0,0,expr,NULL)
+#define DependClause(way,xlist)     OmpXlistClause(OCDEPEND,way,xlist)
+#define MapClause(type,xlist)       OmpXlistClause(OCMAP,type,xlist)
+#define UpdateClause(type,xlist)    OmpXlistClause(type,OC_DontCare,xlist)
+#define ThreadlimitClause(expr)     OmpClause(OCTHREADLIMIT,0,expr,NULL)
 /* OpenMP V4.5 */
-#define HintClause(expr)            OmpClause(OCHINT,0,0,expr,NULL)
-#define PriorityClause(expr)        OmpClause(OCPRIORITY,0,OCM_none,expr,NULL)
-#define OrderedNumClause(num)       OmpClause(OCORDEREDNUM,num,OCM_none,NULL,NULL)
+#define HintClause(expr)            OmpClause(OCHINT,0,expr,NULL)
+#define PriorityClause(expr)        OmpClause(OCPRIORITY,0,expr,NULL)
+#define OrderedNumClause(n)         OmpClause(OCORDEREDNUM,n,NULL,NULL)
+/* OpenMP V5.0 */
+#define InReductionClause(op,xl)    OmpXlistClause(OCINREDUCTION,op,xl)
+#define TaskReductionClause(op,xl)  OmpXlistClause(OCTASKREDUCTION,op,xl)
+#define AtomicDefaultMemOrderClause(what)\
+                      OmpClause(OCATOMICDEFAULTMEMORDER,what,NULL,NULL)
+/* OpenMP V5.1 */
+#define NumteamsClause(xpr1,xpr2)   OmpX2Clause(OCNUMTEAMS,0,xpr1,xpr2)
+#define FilterClause(expr)          OmpClause(OCFILTER,0,expr,NULL)
+#define FailClause(type)            OmpClause(OCFAIL,type,NULL,NULL)
+#define AtClause(type)              OmpClause(OCAT,type,NULL,NULL)
+#define SeverityClause(typ)         OmpClause(OCSEVERITY,typ,NULL,NULL)
+/* Tag clause [OMPi extension] */
+#define TagClause(expr)             OmpClause(OCTAG,0,expr,NULL)
+
+/* new-clause.sh:clausemacros */
 
 /* directive/construct types */
-enum dircontype { DCPARALLEL = 1, DCFOR, DCSECTIONS, DCSECTION,
-                  DCSINGLE, DCPARFOR, DCPARSECTIONS, DCFOR_P,
-                  DCMASTER, DCCRITICAL, DCATOMIC, DCORDERED,
-                  DCBARRIER, DCFLUSH, DCTHREADPRIVATE,
-                  DCTASK, DCTASKWAIT, /* OpenMP 3.0 */
-                  DCTASKYIELD,        /* OpenMP 3.1 */
-                  /* OpenMP 4.0 */
-                  DCTARGET, DCTARGETDATA, DCTARGETUPD, DCDECLTARGET, 
-                  DCCANCEL, DCCANCELLATIONPOINT, DCTASKGROUP,
-                  DCTEAMS, DCTARGETTEAMS,
-                  /* OpenMP 4.5 */
-                  DCTARGENTERDATA, DCTARGEXITDATA
-                };
+typedef enum dircontype 
+{ 
+	DCNONE = 0, DCPARALLEL, DCFOR, DCSECTIONS, DCSECTION,
+	DCSINGLE, DCPARFOR, DCPARSECTIONS, DCFOR_P,
+	DCMASTER, DCCRITICAL, DCATOMIC, DCORDERED,
+	DCBARRIER, DCFLUSH, DCTHREADPRIVATE,
+	DCTASK, DCTASKWAIT, /* OpenMP 3.0 */
+	DCTASKYIELD,        /* OpenMP 3.1 */
+	/* OpenMP 4.0 */
+	DCSIMD, DCDISTRIBUTE, DCDISTSIMD,
+	DCDISTPARFOR, DCFORSIMD, DCPARFORSIMD,
+	DCDISTPARFORSIMD,
+	DCTARGET, DCTARGETDATA, DCTARGETUPDATE, DCDECLARETARGET, 
+	DCCANCEL, DCCANCELLATIONPOINT, DCTASKGROUP,
+	DCTEAMS, DCTARGETTEAMS, DCTEAMSDIST,
+	DCTEAMSDISTSIMD, DCTARGETTEAMSDIST, DCTARGETTEAMSDISTSIMD,
+	DCTEAMSDISTPARFOR, DCTARGETTEAMSDISTPARFOR,
+	DCTEAMSDISTPARFORSIMD, DCTARGETTEAMSDISTPARFORSIMD,
+	/* OpenMP 4.5 */
+	DCTARGETENTERDATA, DCTARGETEXITDATA, DCTARGETPARALLEL,
+	DCTARGETPARFOR,
+	/* OpenMP 5.0 */
+	DCREQUIRES,
+	/* OpenMP 5.1 */
+	DCMASKED,	DCERROR,
+	/* new-directive.sh:directives */
+	DCLASTDIR,
+	DCIGNORE = DCLASTDIR   /* used as don't care type */
+} ompdirt_e;
 extern char *ompdirnames[];
 
 struct ompdir_
 {
-	enum dircontype type;
-	ompclause       clauses;      /* actually a clause list */
-	ompcon          parent;       /* The construct the directive belongs to */
+	ompdirt_e type;
+	ompclause clauses;      /* actually a clause list */
+	ompcon    parent;       /* The construct the directive belongs to */
 	union
 	{
 		symbol  region;
 		astdecl varlist;     /* For flush(), threadprivate() */
 	} u;
-	int    l, c;                 /* Location in file (line, column) */
+	int    l, c;           /* Location in file (line, column) */
 	symbol file;
 };
 
-extern ompdir OmpDirective(enum dircontype type, ompclause cla);
+extern ompdir OmpDirective(ompdirt_e type, ompclause cla);
 extern ompdir OmpCriticalDirective(symbol r, ompclause cla);
-extern ompdir OmpFlushDirective(astdecl a);
+extern ompdir OmpFlushDirective(astdecl a, ompclause cla);
 extern ompdir OmpThreadprivateDirective(astdecl a);
 
 struct ompcon_
 {
-	enum dircontype type;
-	ompdir          directive;
-	aststmt         body;
-	aststmt         parent;   /* The OmpStmt node the construct belongs to */
-	int    l, c;              /* Location in file (line, column) */
-	symbol file;
+	ompdirt_e type;
+	ompdir    directive;
+	aststmt   body;
+	aststmt   parent;   /* The OmpStmt node the construct belongs to */
+	int       l, c;     /* Location in file (line, column) */
+	symbol    file;
 };
 
-extern ompcon OmpConstruct(enum dircontype type, ompdir dir, aststmt body);
+extern ompcon OmpConstruct(ompdirt_e type, ompdir dir, aststmt body);
+
+/* Information about each OpenMP clause */
+  /* Synatax properties that a clause or modifier may have */
+#define CMSP_DEFAULT       0 /* optional, repeatable, compatible & free */
+#define CMSP_REQUIRED      1 /* required (i.e. non optional)    */
+#define CMSP_UNIQUE        2 /* unique (i.e. non repeatable)     */
+#define CMSP_EXCLUSIVE     4 /* exclusive (i.e. non compatible) */
+#define CMSP_ULTIMATE      8 /* ultimate (i.e. non free)        */
+#define CMSP_POSTMODIFIED 16 /* clause is post-modified */
+  /* Behavior in compound OpenMP statements */
+typedef enum 
+		{ APPLY_ALL = 0, APPLY_ONCE, APPLY_INNER, APPLY_OUTER } compoundbehavior_e;
+  /* All clause metadata */
+typedef struct {
+		char              *name;    /* the name of the clause */
+		int                props;   /* the clause properties bitmask */
+		compoundbehavior_e incomp;  /* behavior in compound statements */
+		intvec_t           mods;    /* the allowable modifiers of the clause */
+		bool               noargs;  /* the clause has no arguments */
+	} ompclauseinfo_t;
+extern ompclauseinfo_t ompclauseinfo[OCLASTCLAUSE+1];
+	
+extern ompclause add_modifier(ompclause c, ompclmod_e mod);
+extern ompdirt_e get_dirname_modifier(ompclause c);
 
 /* Given a statement, return the closest enclosing OpenMP construct of the
  * given type (or of any type if type is 0); returns NULL if none found.
  */
-extern ompcon ast_get_enclosing_ompcon(aststmt t, enum dircontype type);
+extern ompcon ast_get_enclosing_ompcon(aststmt t, ompdirt_e type);
+/* Check if a (combined) constuct has a plain construct as a constituent */
+extern bool is_or_combines(ompdirt_e combined, ompdirt_e what);
+extern intvec_t constituent_directives(ompdirt_e combined);
 
 #define OMPCON_IS_STANDALONE(c) ((c)->body == NULL)
 
@@ -686,24 +823,26 @@ extern ompcon ast_get_enclosing_ompcon(aststmt t, enum dircontype type);
 
 
 /* all OMPi-extension clause types */
-enum oxclausetype { OX_OCIN = 1, OX_OCOUT, OX_OCINOUT, OX_OCLIST,
-                    OX_OCREDUCE, OX_OCATNODE, OX_OCATALL, OX_OCDETACHED,
-                    OX_OCTIED, OX_OCUNTIED, OX_OCSTRIDE, OX_OCSTART,
-                    OX_OCSCOPE, OX_OCATWORKER, OX_OCIF,
-					OX_OCLOCAL, OX_OCREMOTE, OX_OCHINTS
-                  };
-extern char *oxclausenames[19];
+typedef enum oxclausetype
+{ 
+	OX_OCIN = 1, OX_OCOUT, OX_OCINOUT, OX_OCLIST,
+	OX_OCREDUCE, OX_OCATNODE, OX_OCATALL, OX_OCDETACHED,
+	OX_OCTIED, OX_OCUNTIED, OX_OCSTRIDE, OX_OCSTART,
+	OX_OCSCOPE, OX_OCATWORKER, OX_OCIF,
+	OX_OCLOCAL, OX_OCREMOTE, OX_OCHINTS, OX_OCTAG
+} oxclt_e;
+extern char *oxclausenames[20];
 
 struct oxclause_
 {
-	enum oxclausetype type;
-	int               operator;     /* reduction operator */
-	oxdir             parent;       /* The directive the clause belongs to */
+	oxclt_e type;
+	int     operator;     /* reduction operator */
+	oxdir   parent;       /* The directive the clause belongs to */
 	union
 	{
-		int      value;         /* scope type */
-		astexpr  expr;
-		astdecl  varlist;
+		int     value;         /* scope type */
+		astexpr expr;
+		astdecl varlist;
 		struct
 		{
 			oxclause elem;
@@ -719,7 +858,7 @@ struct oxclause_
 #define OX_SCOPE_WLOCAL    1
 #define OX_SCOPE_WGLOBAL   2
 
-extern oxclause OmpixClause(enum oxclausetype type, astdecl vlist, astexpr e);
+extern oxclause OmpixClause(oxclt_e type, astdecl vlist, astexpr e);
 extern oxclause OmpixClauseList(oxclause next, oxclause elem);
 #define OmpixVarlistClause(type,varlist) OmpixClause(type,varlist,NULL)
 extern oxclause OmpixReductionClause(int op, astdecl varlist);
@@ -734,15 +873,16 @@ extern oxclause OmpixScopeClause(int scope);
 
 /* directive/construct types */
 enum oxdircontype { OX_DCTASKDEF = 1, OX_DCTASK, OX_DCTASKSYNC,
-                    OX_DCTASKSCHEDULE
+                    OX_DCTASKSCHEDULE, OX_DCPROCEXT, OX_DCTAG
                   };
-extern char *oxdirnames[5];
+extern char *oxdirnames[7];
 
 struct oxdir_
 {
 	enum oxdircontype type;
 	oxclause          clauses;      /* actually a clause list */
 	oxcon             parent;       /* The construct the directive belongs to */
+	astdecl           varlist;      /* For proc_external */
 	int    l, c;                 /* Location in file (line, column) */
 	symbol file;
 };

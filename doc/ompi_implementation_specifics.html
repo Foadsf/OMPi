@@ -3,10 +3,10 @@
 <html > 
 <head><title>OpenMP Implementation-Defined Behaviors
 for
-OMPi v2.5.0</title> 
+OMPi v3.5.2</title> 
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8"> 
-<meta name="generator" content="TeX4ht (http://www.tug.org/tex4ht/)"> 
-<meta name="originator" content="TeX4ht (http://www.tug.org/tex4ht/)"> 
+<meta name="generator" content="TeX4ht (https://tug.org/tex4ht/)"> 
+<meta name="originator" content="TeX4ht (https://tug.org/tex4ht/)"> 
 <!-- html,fn-in,uni-html4 --> 
 <meta name="src" content="ompi_implementation_specifics.tex"> 
 <link rel="stylesheet" type="text/css" href="ompi_implementation_specifics.css"> 
@@ -20,11 +20,11 @@ OMPi v2.5.0</title>
 
 <h2 class="titleHead">OpenMP Implementation-Defined Behaviors<br />
 for<br />
-OMPi v2.5.0</h2>
+OMPi v3.5.2</h2>
  <div class="author" ></div><br />
 <div class="date" ></div>
    </div>
-     <div class="quote">
+     <blockquote class="quote">
     
      <!--l. 33--><p class="noindent" ><span 
 class="cmti-10">This  document  enlists  behaviors  of  the  </span><span 
@@ -32,7 +32,7 @@ class="cmcsc-10">OMP</span><span
 class="cmti-10">i</span><span 
 class="cmti-10">&#x00A0;compiler,  which  are  described  as</span>
      <span 
-class="cmti-10">implementation-defined in the OpenMP specifications. </span></div>
+class="cmti-10">implementation-defined in the OpenMP specifications. </span></blockquote>
    <h3 class="sectionHead"><span class="titlemark">1   </span> <a 
  id="x1-10001"></a>Internal Control Variables (ICVs)</h3>
 <!--l. 43--><p class="noindent" >Specific ICVs and their initial values are given in the table below. Please notice that <span 
@@ -45,7 +45,7 @@ default threading library (pthreads).
 <!--l. 53--><p class="noindent" >
 
 <div class="tabular"> <table id="TBL-2" class="tabular" 
-cellspacing="0" cellpadding="0"  
+ 
 ><colgroup id="TBL-2-1g"><col 
 id="TBL-2-1"></colgroup><colgroup id="TBL-2-2g"><col 
 id="TBL-2-2"></colgroup><tr 
@@ -58,141 +58,207 @@ class="hline"><td><hr></td><td><hr></td></tr><tr
 class="hline"><td><hr></td><td><hr></td></tr><tr  
  style="vertical-align:baseline;" id="TBL-2-2-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-2-1"  
 class="td11"> <!--l. 57--><p class="noindent" ><span 
-class="cmti-10">nthreads-var</span>                     </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-2-2"  
-class="td11"> <!--l. 57--><p class="noindent" ># available cores (*)              </td>
+class="cmti-10">affinity-format-var</span>             </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-2-2"  
+class="td11"> <!--l. 58--><p class="noindent" ><span 
+class="cmtt-10">"Level: %L, TID: %n/%N,</span>
+ <span 
+class="cmtt-10">Affinity: %A"</span>             </td>
 </tr><tr 
 class="hline"><td><hr></td><td><hr></td></tr><tr  
  style="vertical-align:baseline;" id="TBL-2-3-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-3-1"  
-class="td11"> <!--l. 58--><p class="noindent" ><span 
-class="cmti-10">dyn-var</span>                           </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-3-2"  
-class="td11"> <!--l. 58--><p class="noindent" ><span 
-class="cmtt-10">true </span>(*)                              </td>
-</tr><tr 
-class="hline"><td><hr></td><td><hr></td></tr><tr  
- style="vertical-align:baseline;" id="TBL-2-4-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-4-1"  
 class="td11"> <!--l. 59--><p class="noindent" ><span 
-class="cmti-10">run-sched-var</span>                   </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-4-2"  
+class="cmti-10">bind-var</span>                          </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-3-2"  
 class="td11"> <!--l. 59--><p class="noindent" ><span 
-class="cmtt-10">static</span>                    </td></tr><tr 
-class="hline"><td><hr></td><td><hr></td></tr><tr  
- style="vertical-align:baseline;" id="TBL-2-5-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-5-1"  
-class="td11"> <!--l. 60--><p class="noindent" ><span 
-class="cmti-10">def-sched-var</span> </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-5-2"  
-class="td11"> <!--l. 60--><p class="noindent" ><span 
-class="cmtt-10">static</span></td>
-</tr><tr 
-class="hline"><td><hr></td><td><hr></td></tr><tr  
- style="vertical-align:baseline;" id="TBL-2-6-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-6-1"  
-class="td11"> <!--l. 61--><p class="noindent" ><span 
-class="cmti-10">bind-var</span>                          </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-6-2"  
-class="td11"> <!--l. 61--><p class="noindent" ><span 
 class="cmtt-10">false </span>(*)                            </td>
 </tr><tr 
 class="hline"><td><hr></td><td><hr></td></tr><tr  
+ style="vertical-align:baseline;" id="TBL-2-4-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-4-1"  
+class="td11"> <!--l. 60--><p class="noindent" ><span 
+class="cmti-10">def-allocator-var</span>                </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-4-2"  
+class="td11"> <!--l. 60--><p class="noindent" ><span 
+class="cmti-10">not yet implemented</span>             </td>
+</tr><tr 
+class="hline"><td><hr></td><td><hr></td></tr><tr  
+ style="vertical-align:baseline;" id="TBL-2-5-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-5-1"  
+class="td11"> <!--l. 61--><p class="noindent" ><span 
+class="cmti-10">default-device-var</span>               </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-5-2"  
+class="td11"> <!--l. 61--><p class="noindent" >1 if at least 1 device attached,
+ <!--l. 62--><p class="noindent" >0 (host) if none attached        </td>
+</tr><tr 
+class="hline"><td><hr></td><td><hr></td></tr><tr  
+ style="vertical-align:baseline;" id="TBL-2-6-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-6-1"  
+class="td11"> <!--l. 63--><p class="noindent" ><span 
+class="cmti-10">dyn-var</span>                           </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-6-2"  
+class="td11"> <!--l. 63--><p class="noindent" ><span 
+class="cmtt-10">true </span>(*)                              </td>
+</tr><tr 
+class="hline"><td><hr></td><td><hr></td></tr><tr  
  style="vertical-align:baseline;" id="TBL-2-7-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-7-1"  
-class="td11"> <!--l. 62--><p class="noindent" ><span 
-class="cmti-10">stacksize-var</span>                     </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-7-2"  
-class="td11"> <!--l. 62--><p class="noindent" >OS default value (*)              </td>
-</tr><tr 
-class="hline"><td><hr></td><td><hr></td></tr><tr  
- style="vertical-align:baseline;" id="TBL-2-8-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-8-1"  
-class="td11"> <!--l. 63--><p class="noindent" ><span 
-class="cmti-10">wait-policy-var</span>                  </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-8-2"  
-class="td11"> <!--l. 63--><p class="noindent" ><span 
-class="cmtt-10">active </span>(*)                           </td>
-</tr><tr 
-class="hline"><td><hr></td><td><hr></td></tr><tr  
- style="vertical-align:baseline;" id="TBL-2-9-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-9-1"  
 class="td11"> <!--l. 64--><p class="noindent" ><span 
-class="cmti-10">thread-limit-var</span>                 </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-9-2"  
+class="cmti-10">max-active-levels-var</span>           </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-7-2"  
 class="td11"> <!--l. 64--><p class="noindent" >no limit (*)                          </td>
 </tr><tr 
 class="hline"><td><hr></td><td><hr></td></tr><tr  
- style="vertical-align:baseline;" id="TBL-2-10-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-10-1"  
+ style="vertical-align:baseline;" id="TBL-2-8-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-8-1"  
 class="td11"> <!--l. 65--><p class="noindent" ><span 
-class="cmti-10">max-active-levels-var</span>           </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-10-2"  
-class="td11"> <!--l. 65--><p class="noindent" >no limit (*)                          </td>
+class="cmti-10">num-procs-var</span>                  </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-8-2"  
+class="td11"> <!--l. 65--><p class="noindent" ><span 
+class="cmti-10">not yet implemented</span>             </td>
 </tr><tr 
 class="hline"><td><hr></td><td><hr></td></tr><tr  
- style="vertical-align:baseline;" id="TBL-2-11-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-11-1"  
+ style="vertical-align:baseline;" id="TBL-2-9-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-9-1"  
 class="td11"> <!--l. 66--><p class="noindent" ><span 
-class="cmti-10">place-partition-var</span>              </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-11-2"  
-class="td11"> <!--l. 66--><p class="noindent" ><span 
+class="cmti-10">nthreads-var</span>                     </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-9-2"  
+class="td11"> <!--l. 66--><p class="noindent" ># available cores (*)              </td>
+</tr><tr 
+class="hline"><td><hr></td><td><hr></td></tr><tr  
+ style="vertical-align:baseline;" id="TBL-2-10-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-10-1"  
+class="td11"> <!--l. 67--><p class="noindent" ><span 
+class="cmti-10">place-partition-var</span>              </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-10-2"  
+class="td11"> <!--l. 67--><p class="noindent" ><span 
 class="cmtt-10">cores </span>if <span 
 class="cmtt-10">HWLOC </span>is available,
- <!--l. 67--><p class="noindent" ><span 
+ <!--l. 68--><p class="noindent" ><span 
 class="cmtt-10">threads </span>(&#8217;processors&#8217;) if not.   </td>
 </tr><tr 
 class="hline"><td><hr></td><td><hr></td></tr><tr  
+ style="vertical-align:baseline;" id="TBL-2-11-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-11-1"  
+class="td11"> <!--l. 70--><p class="noindent" ><span 
+class="cmti-10">run-sched-var</span>                   </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-11-2"  
+class="td11"> <!--l. 70--><p class="noindent" ><span 
+class="cmtt-10">auto</span>                      </td>
+</tr><tr 
+class="hline"><td><hr></td><td><hr></td></tr><tr  
  style="vertical-align:baseline;" id="TBL-2-12-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-12-1"  
-class="td11"> <!--l. 69--><p class="noindent" ><span 
-class="cmti-10">default-device-var</span>               </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-12-2"  
-class="td11"> <!--l. 69--><p class="noindent" >1 if at least 1 device attached,
- <!--l. 70--><p class="noindent" >0 (host) if none attached        </td>
+class="td11"> <!--l. 71--><p class="noindent" ><span 
+class="cmti-10">stacksize-var</span>                     </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-12-2"  
+class="td11"> <!--l. 71--><p class="noindent" >OS default value (*)              </td>
 </tr><tr 
 class="hline"><td><hr></td><td><hr></td></tr><tr  
  style="vertical-align:baseline;" id="TBL-2-13-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-13-1"  
+class="td11"> <!--l. 72--><p class="noindent" ><span 
+class="cmti-10">thread-limit-var</span>                 </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-13-2"  
+class="td11"> <!--l. 72--><p class="noindent" >no limit (*)                          </td>
+</tr><tr 
+class="hline"><td><hr></td><td><hr></td></tr><tr  
+ style="vertical-align:baseline;" id="TBL-2-14-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-14-1"  
+class="td11"> <!--l. 73--><p class="noindent" ><span 
+class="cmti-10">wait-policy-var</span>                  </td><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-14-2"  
+class="td11"> <!--l. 73--><p class="noindent" ><span 
+class="cmtt-10">active </span>(*)                           </td>
+</tr><tr 
+class="hline"><td><hr></td><td><hr></td></tr><tr  
+ style="vertical-align:baseline;" id="TBL-2-15-"><td  style="white-space:nowrap; text-align:left; vertical-align:middle;" id="TBL-2-15-1"  
 class="td11">                         </td></tr></table></div><br />
 (*) threading-library specific.</div>
                                                                                   
                                                                                   
-<!--l. 75--><p class="noindent" >
+<!--l. 79--><p class="noindent" >
    <h3 class="sectionHead"><span class="titlemark">2   </span> <a 
  id="x1-20002"></a>Dynamic Adjustment of Threads</h3>
-<!--l. 77--><p class="noindent" >When the dynamic adjustment of threads is disabled and the threading library cannot provide the
+<!--l. 81--><p class="noindent" >When the dynamic adjustment of threads is disabled and the threading library cannot provide the
 requested number of threads, the application is aborted with an advice to enable dynamic adjustment
 either programmatically or using the corresponding environmental variable.
-<!--l. 82--><p class="noindent" >
+<!--l. 86--><p class="noindent" >
    <h3 class="sectionHead"><span class="titlemark">3   </span> <a 
- id="x1-30003"></a>Loop Directive</h3>
+ id="x1-30003"></a>Worksharing Loop Directive</h3>
      <ul class="itemize1">
      <li class="itemize">If the runtime schedule has been selected and the <span 
-class="cmti-10">run-sched-var </span>ICV is set to <span 
-class="cmtt-10">auto</span>, then the
-     iterations are distributed using a <span 
+class="cmti-10">run-sched-var  </span>ICV is set to <span 
+class="cmtt-10">auto</span>, then
+     the method for distributing the iterations is selected according to the environment variable
+     <span class="obeylines-h"><span class="verb"><span 
+class="cmtt-10">OMPI_SCHED_AUTO</span></span></span>.
+     </li>
+     <li class="itemize">If the auto schedule has been selected and <span class="obeylines-h"><span class="verb"><span 
+class="cmtt-10">OMPI_SCHED_AUTO</span></span></span> has not been set or does not
+     conform to the specified format, then the iterations are distributed using a <span 
 class="cmtt-10">static </span>schedule.
      </li>
      <li class="itemize">For a collapsed loop, the variable used to compute the iteration count is of type <span 
-class="cmtt-10">int</span>.</li></ul>
-<!--l. 92--><p class="noindent" >
+class="cmtt-10">unsigned</span>
+     <span 
+class="cmtt-10">long int</span>.</li></ul>
+<!--l. 100--><p class="noindent" >
    <h3 class="sectionHead"><span class="titlemark">4   </span> <a 
  id="x1-40004"></a>Sections Construct</h3>
-<!--l. 94--><p class="noindent" >Scheduling of the structured <span 
+<!--l. 102--><p class="noindent" >Scheduling of the structured <span 
 class="cmtt-10">section </span>blocks among threads is competitive; threads are assigned <span 
 class="cmtt-10">section</span>
 blocks on a first-come first-serve basis.
-<!--l. 98--><p class="noindent" >
+<!--l. 106--><p class="noindent" >
    <h3 class="sectionHead"><span class="titlemark">5   </span> <a 
  id="x1-50005"></a>Single Construct</h3>
-<!--l. 100--><p class="noindent" >The selection of a thread to execute a structured <span 
+<!--l. 108--><p class="noindent" >The selection of a thread to execute a structured <span 
 class="cmtt-10">single </span>block is competitive; the first thread to ask for it,
 gets to execute it.
-<!--l. 115--><p class="noindent" >
+<!--l. 123--><p class="noindent" >
    <h3 class="sectionHead"><span class="titlemark">6   </span> <a 
- id="x1-60006"></a>Processor</h3>
-<!--l. 117--><p class="noindent" >A &#8216;processor&#8217; is whatever the OS system calls report.
-<!--l. 120--><p class="noindent" >
+ id="x1-60006"></a>Distribute construct</h3>
+<!--l. 125--><p class="noindent" >If no <span 
+class="cmtt-10">dist</span><span 
+class="cmtt-10">_schedule </span>clause is specified then the iterations are distributed using a <span 
+class="cmtt-10">static </span>schedule. For a
+collapsed loop, the variable used to compute the iteration count is of type <span 
+class="cmtt-10">unsigned long</span>
+<span 
+class="cmtt-10">int</span>.
+<!--l. 131--><p class="noindent" >
    <h3 class="sectionHead"><span class="titlemark">7   </span> <a 
- id="x1-70007"></a>Device-specific behaviors</h3>
-<!--l. 122--><p class="noindent" >Devices are the host and any additional attached compute units. The host is always the device with id 0.
+ id="x1-70007"></a>Processor</h3>
+<!--l. 133--><p class="noindent" >A &#8216;processor&#8217; is whatever the OS system calls report.
+                                                                                  
+                                                                                  
+<!--l. 136--><p class="noindent" >
+   <h3 class="sectionHead"><span class="titlemark">8   </span> <a 
+ id="x1-80008"></a>Affinity</h3>
+<!--l. 138--><p class="noindent" >For the <span 
+class="cmtt-10">close</span>/<span 
+class="cmtt-10">spread </span>affinity policies, if <span 
+class="cmmi-10">T &#x003E; P </span>and <span 
+class="cmmi-10">P </span>does not divide <span 
+class="cmmi-10">T </span>evenly, places/subpartitions
+0<span 
+class="cmmi-10">,</span>1<span 
+class="cmmi-10">,</span><span 
+class="cmmi-10">&#x2026;</span><span 
+class="cmmi-10">,</span>(<span 
+class="cmmi-10">T</span> mod <span 
+class="cmmi-10">P</span>) <span 
+class="cmsy-10">- </span>1 will contain <span 
+class="cmmi-10">S </span>+ 1 threads, while the rest will contain <span 
+class="cmmi-10">S </span>threads, where
+<span 
+class="cmmi-10">S </span>= <span 
+class="cmsy-10">&#x230A;</span><span 
+class="cmmi-10">P&#x2215;T</span><span 
+class="cmsy-10">&#x230B;</span>.
+<!--l. 144--><p class="noindent" >
+   <h3 class="sectionHead"><span class="titlemark">9   </span> <a 
+ id="x1-90009"></a>Device-specific behaviors</h3>
+<!--l. 146--><p class="noindent" >Devices are the host and any additional attached compute units. The host is always the device with id 0.
 In this version, <span 
 class="cmcsc-10">OMP</span>i&#x00A0;can support the Adapteva Epiphany accelerator as a device.
-<!--l. 127--><p class="noindent" >
-   <h4 class="subsectionHead"><span class="titlemark">7.1   </span> <a 
- id="x1-80007.1"></a>The <span 
+<!--l. 151--><p class="noindent" >
+   <h4 class="subsectionHead"><span class="titlemark">9.1   </span> <a 
+ id="x1-100009.1"></a>The <span 
 class="cmtt-10">is</span><span 
 class="cmtt-10">_device</span><span 
 class="cmtt-10">_ptr </span>clause</h4>
-<!--l. 129--><p class="noindent" ><span 
+<!--l. 153--><p class="noindent" ><span 
 class="cmcsc-10">OMP</span>i&#x00A0;only supports pointers returned by the <span class="obeylines-h"><span class="verb"><span 
 class="cmtt-10">omp_target_alloc()</span></span></span> call and pointers specified through
 the <span class="obeylines-h"><span class="verb"><span 
 class="cmtt-10">use_device_ptr</span></span></span> clause.
-                                                                                  
-                                                                                  
-<!--l. 133--><p class="noindent" >
-   <h3 class="sectionHead"><span class="titlemark">8   </span> <a 
- id="x1-90008"></a>Runtime Routines</h3>
+<!--l. 157--><p class="noindent" >
+   <h4 class="subsectionHead"><span class="titlemark">9.2   </span> <a 
+ id="x1-110009.2"></a>Declare target procedures</h4>
+<!--l. 159--><p class="noindent" >For every procedure within a <span 
+class="cmtt-10">declare target </span>directive, the same version is generated for all currently
+supported devices.
+<!--l. 163--><p class="noindent" >
+   <h3 class="sectionHead"><span class="titlemark">10   </span> <a 
+ id="x1-1200010"></a>Runtime Routines</h3>
      <ul class="itemize1">
      <li class="itemize"><span 
 class="cmtt-10">omp</span><span 
@@ -204,7 +270,10 @@ class="cmtt-10">_threads() </span>: if the argument is not a positive integer, t
      <li class="itemize"><span 
 class="cmtt-10">omp</span><span 
 class="cmtt-10">_set</span><span 
-class="cmtt-10">_schedule() </span>: there are no additional loop schedules defined.
+class="cmtt-10">_schedule() </span>:  there  are  four  additional  loop  schedules  defined.  Trapezoid  Self
+     Scheduling, Taper Method, Fixed Size Chunking and Factoring can be selected with the
+     values 1234 to 1237. The new methods require some additional inputs given with this method.
+     Consult OMPi documentation for further details.
      </li>
      <li class="itemize"><span 
 class="cmtt-10">omp</span><span 
@@ -237,6 +306,8 @@ class="cmtt-10">omp</span><span
 class="cmtt-10">_get</span><span 
 class="cmtt-10">_initial</span><span 
 class="cmtt-10">_device() </span>: returns 0, which is the id of the host device.
+                                                                                  
+                                                                                  
      </li>
      <li class="itemize"><span 
 class="cmtt-10">omp</span><span 
@@ -274,9 +345,9 @@ class="cmtt-10">omp</span><span
 class="cmtt-10">_target</span><span 
 class="cmtt-10">_memcpy</span><span 
 class="cmtt-10">_rect() </span>: there is no limit on the number of dimensions.</li></ul>
-<!--l. 165--><p class="noindent" >
-   <h3 class="sectionHead"><span class="titlemark">9   </span> <a 
- id="x1-100009"></a>Environmental Variables</h3>
+<!--l. 198--><p class="noindent" >
+   <h3 class="sectionHead"><span class="titlemark">11   </span> <a 
+ id="x1-1300011"></a>Environmental Variables</h3>
      <ul class="itemize1">
      <li class="itemize"><span class="obeylines-h"><span class="verb"><span 
 class="cmtt-10">OMP_SCHEDULE</span></span></span> : if the value of the variable does not conform to the specified format, it is
@@ -288,8 +359,6 @@ class="cmtt-10">OMP_NUM_THREADS</span></span></span> : if any list value is not 
      is used (which is threading-library specific; see the table above). It the requested number of
      threads exceeds the capabilities of the threading library (which cannot happen when using
      the default threading library) the program is aborted with an informative message.
-                                                                                  
-                                                                                  
      </li>
      <li class="itemize"><span class="obeylines-h"><span class="verb"><span 
 class="cmtt-10">OMP_PROC_BIND</span></span></span> : if the value of the variable is not <span 
@@ -308,17 +377,22 @@ class="cmtt-10">OMP_PLACES</span></span></span> : if defined using an explicit l
      encountered while parsing the e.v., all previous occurrences of the place following the operator
      will be removed from the place list of the execution environment. No action is taken in case
      a numeric value cannot be mapped to a &#8216;processor&#8217; (unavailable or not).
-     <!--l. 192--><p class="noindent" >The  only  abstract  names  recognized  are  <span 
-class="cmtt-10">threads</span>,  <span 
-class="cmtt-10">cores </span>and  <span 
-class="cmtt-10">sockets</span>.  If  the  Portable
-     Hardware Locality (<span 
-class="cmtt-10">HWLOC</span>) software package is available topology detection is conducted in
-     order for the abstract names to be mapped into &#8216;processor&#8217; IDs. In case <span 
-class="cmtt-10">HWLOC </span>is not available,
-     the default place list is used which consists of as many places as the number of &#8216;processor&#8217;s
-     available in the underlying system and each place contains a single &#8216;processor&#8217; ID.
-     <!--l. 201--><p class="noindent" >If the place list is created by appending the number <span 
+     <!--l. 225--><p class="noindent" >The abstract names recognized are <span 
+class="cmtt-10">threads</span>, <span 
+class="cmtt-10">cores</span>, <span 
+class="cmtt-10">sockets</span>, <span 
+class="cmtt-10">numa</span><span 
+class="cmtt-10">_domains </span>and <span 
+class="cmtt-10">ll</span><span 
+class="cmtt-10">_caches</span>.
+     If the Portable Hardware Locality (<span 
+class="cmtt-10">HWLOC</span>) software package is available topology detection is
+     conducted in order for the abstract names to be mapped into &#8216;processor&#8217; IDs. In case <span 
+class="cmtt-10">HWLOC</span>
+     is not available, the default place list is used which consists of as many places as the number
+     of &#8216;processor&#8217;s available in the underlying system and each place contains a single &#8216;processor&#8217;
+     ID.
+     <!--l. 234--><p class="noindent" >If the place list is created by appending the number <span 
 class="cmmi-10">n </span>to an abstract name, then a) if <span 
 class="cmmi-10">n </span>is
      greater than the available resources, all the resources are used and b) if <span 
@@ -333,6 +407,8 @@ class="cmtt-10">true </span>nor <span
 class="cmtt-10">false</span>, then it is
      considered to be <span 
 class="cmtt-10">false</span>.
+                                                                                  
+                                                                                  
      </li>
      <li class="itemize"><span class="obeylines-h"><span class="verb"><span 
 class="cmtt-10">OMP_STACKSIZE</span></span></span> : if the value of the variable does not conform to the specified format, it is

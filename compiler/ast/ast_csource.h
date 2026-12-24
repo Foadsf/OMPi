@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_csource.h */
@@ -28,6 +28,9 @@
 #include "ast.h"
 
 extern void ast_expr_csource(astexpr tree);
+extern void ast_decl_csource(astdecl stmt);
 extern void ast_stmt_csource(aststmt stmt);
+extern void ast_csource_stderr(aststmt stmt);
+extern void ast_csource(aststmt tree);
 
 #endif

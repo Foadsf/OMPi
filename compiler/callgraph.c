@@ -17,30 +17,28 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* callgraph.c */
 
+//#define DBGPRN_FORCE
+//#define DBGPRN_BLOCK
+
 #include <assert.h>
+#include "ast_xform.h"
 #include "callgraph.h"
 #include "ompi.h"
+#include "ast_show.h"
 
-/* Uncomment the following to activate debugging */
-//#define DBG 
-
-#ifdef DBG
-	#define DBGPRN(s) fprintf s;
-#else
-	#define DBGPRN(s) 
-#endif
-#undef DBG
 
 SET_TYPE_DEFINE(cg_stag, symbol, struct { int visited; symbol *froms; }, 97)
 SET_TYPE_IMPLEMENT(cg_stag)
 static set(cg_stag) cg;     /* The call graph as a set of edges */
 
-SET_TYPE_DEFINE(defuncs_stag, symbol, struct { int id; aststmt def; }, 97)
+SET_TYPE_IMPLEMENT(targ_funcs)
+set(targ_funcs) tarfun;
+
 SET_TYPE_IMPLEMENT(defuncs_stag)
 set(defuncs_stag) defuncs;  /* The set of defined functions */
 static int nfd;             /* Their number */
@@ -121,6 +119,20 @@ static void cg_ident(astexpr t, void *state, int ignore)
 	}
 }
 
+static bool is_in_target_region(aststmt t)
+{
+	aststmt par = t;
+
+	while ((par = par->parent))
+	{
+		if (par->type == FUNCDEF) return false;
+		if (par->type == OMPSTMT)
+			if (is_or_combines(par->u.omp->type, DCTARGET))
+				return true;
+	}
+	
+	return false;
+}
 
 static void cg_funccall(astexpr t, void *state, int ignore)
 {
@@ -153,6 +165,17 @@ static void cg_funcdef(aststmt t, void *state, int ignore)
 	cg_add_and_init(s->currfunc)->value.visited = 1;
 }
 
+static bool tfvisited = false;
+
+static void cg_expression(aststmt t, void *state, int ignore)
+{
+	if (!t->u.expr || t->u.expr->type != FUNCCALL) return;
+	if (tfvisited) return;
+	astexpr func = t->u.expr->left;
+	if (is_in_target_region(t))
+		set_put_unique(tarfun, func->u.sym->name);
+}
+
 
 /* Finds all defined functions */
 static void build_funcdef_set(aststmt t, set(defuncs_stag) set)
@@ -182,9 +205,8 @@ static void build_funcdef_set(aststmt t, set(defuncs_stag) set)
  * directly called by any other function).
  * 
  * It is better to call this function when the AST has been finalized.
- * s
  * 
- * @param tree The whole program tress
+ * @param tree The whole program tree
  */
 void cg_find_defined_funcs(aststmt tree)
 {
@@ -241,11 +263,10 @@ cg_t *cgset_to_cgmat()
 /**
  * Build the call graph starting from a given statement (if the statement is not
  * at the translation unit level, we discover the function that encloses it).
- * TODO: maybe we should have an option to include a function if its named is
+ * TODO: maybe we should have an option to include a function if its name is
  *       mentioned in an expression, other than funccall (e.g. passed as an
  *       argument to some function).
- * @param  wholetree the whole AST
- * @param  t         the statement to start from
+ * @param  t  the statement to start from
  * @return A 2D array representing the whole graph (see callgraph.h)
  */
 cg_t *cg_build_call_graph(aststmt t)
@@ -296,12 +317,14 @@ set(cgfun) cg_find_called_funcs(aststmt t)
 
 	st.currfunc = startfunc;
 	set_init(cg_stag, &cg);
+	set_init(targ_funcs, &tarfun);
 	cg_add_and_init(startfunc);
 	
 	/* Traverse the statement */
 	travopts_init_noop(&cgtrops);
 	cgtrops.exprc.ident_c = cg_ident;
 	cgtrops.exprc.funccall_c = cg_funccall;
+	cgtrops.stmtc.expression_c = cg_expression;
 	cgtrops.stmtc.funcdef_c = cg_funcdef;
 	cgtrops.starg = &st;
 	call_graph_do(t);
@@ -319,10 +342,13 @@ set(cgfun) cg_find_called_funcs(aststmt t)
 	for (e = cg->first; e; e = e->next)
 		if (e->key != startfunc || selfcall)
 			set_put(funcs, e->key);
+
+	tfvisited = true;
 	return (funcs);
 }
 
 
+#if 0
 static void call_graph_debug(cg_t *g)
 {
 	int i, j; 
@@ -337,6 +363,7 @@ static void call_graph_debug(cg_t *g)
 			if (g->cgmat[i][j])
 				fprintf(stderr, "   from (%d) to (%d)\n", i, j);
 }
+#endif
 
 
 void cg_defuncs_debug()

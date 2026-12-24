@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_xform.c */
@@ -38,30 +38,46 @@
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+#include <sys/time.h>
 #include "ompi.h"
 #include "builder.h"
-#include "dfa.h"
+#include "autoscope.h"
+#include "codetargs.h"
 #include "ast_copy.h"
 #include "ast_free.h"
 #include "ast_print.h"
 #include "ast_vars.h"
 #include "ast_xform.h"
+#include "ast_types.h"
+#include "ast_arith.h"
+#include "ast_assorted.h"
+#include "ast_xformrules.h"
+#include "ast_show.h"
 #include "x_clauses.h"
+#include "x_clauserules.h"
+#include "x_combine.h"
 #include "x_parallel.h"
-#include "x_arith.h"
 #include "x_task.h"
+#include "x_task_cu.h"
 #include "x_single.h"
 #include "x_sections.h"
+#include "x_loops.h"
 #include "x_for.h"
 #include "x_thrpriv.h"
 #include "x_shglob.h"
 #include "x_target.h"
 #include "x_decltarg.h"
-#include "x_types.h"
 #include "x_cars.h"
 #include "x_teams.h"
 #include "x_arrays.h"
+#include "x_distribute.h"
+#include "x_simd.h"
+#include "x_ordered.h"
+#include "x_atomic.h"
+#include "x_cancel.h"
 #include "ox_xform.h"
+#include "assorted.h"
+#include "codetargs.h"
 
 /*
  * 2009/12/09:
@@ -88,11 +104,90 @@ int inDeclTarget = 0;
 
 /* Used for determining the label for the cancel parallel GOTOs
  */
-static int cur_parallel_line = 0;
+int cur_parallel_line = 0;
 
 /* Used for determining the label for the cancel taskgroup GOTOs
  */
-static int cur_taskgroup_line = 0;
+int cur_taskgroup_line = 0;
+
+/* Keeping track of kernels and code targets
+ */
+ompcon *xformingTarget = NULL; /* The AST #target we currently transform */
+int xformingKernelID = -1;     /* The id of the kernel we currently transform */
+int xformingFor = 0;           /* 0 means host */
+symbol xformingFunc = NULL;    /* The user func we currently transform */ 
+// astexpr optnthr = NULL;
+
+/* True if #distribute directive is combined with a #parallel for 
+ */
+bool dist_combined = false;
+
+extern bool ingpufuncdef;
+
+/* Handy check macro to avoid repeating the code in every target-related case */
+#define CHECKTARGET() do {\
+	if (xformingTarget)\
+		exit_error(1, "(%s, line %d) openmp error:\n\t"\
+		           "%s within a target leads to undefined behavior\n",\
+		           (*t)->u.omp->directive->file->name,\
+		           (*t)->u.omp->directive->l, \
+				   ompdirnames[(*t)->u.omp->type]);\
+\
+	if (inDeclTarget)\
+		exit_error(1, "(%s, line %d) openmp error:\n\t"\
+		         "%s within a declare target leads to undefined behavior\n",\
+		           (*t)->u.omp->directive->file->name,\
+		           (*t)->u.omp->directive->l, \
+				   ompdirnames[(*t)->u.omp->type]);\
+	} while(0)							
+
+
+static
+bool is_target_related(ompdirt_e type)
+{
+	return (is_or_combines(type, DCTARGET) || type == DCTARGETENTERDATA || 
+	  type == DCTARGETUPDATE || type == DCTARGETEXITDATA || (type==DCTARGETDATA));
+}
+
+/* Degenerate case: check whether an empty-bodied omp construct is given.
+ * If so, replace it by a comment.
+ */
+int empty_bodied_omp(aststmt *t)
+{
+	if ((*t)->u.omp->body == NULL)
+		return 0;
+	if ((*t)->u.omp->body->type == COMPOUND && (*t)->u.omp->body->body == NULL)
+	{
+		char *conname = ompdirnames[(*t)->u.omp->type];
+		int line = (*t)->u.omp->directive->l; /* the directive line is correct! */
+
+		ast_stmt_free(*t);
+		*t = verbit("/* (l%d) empty %s construct removed */", line, conname); 
+		return (1);
+	}
+	return (0);
+}
+
+/* This function decides if we should require the OMPi runtime
+ * and/or the OMPi device functionality and adds the appropriate
+ * calls to the constructor.
+ *
+ * See ompi.c for more details on this effort. 
+ */
+static
+void add_ort_required_funcs()
+{
+	int __has_only_decltargprotos = __has_onlydecltarg && !declvars_exist();
+	__needs_devices = __has_target || __has_devfuncs || declvars_exist();
+	
+	/* Require the OMPi runtime */
+	if ((__has_omp && !__has_only_decltargprotos) || (__has_ompfuncs) || (__has_ompxfuncs))
+		bld_autoinits_add(FuncCallStmt("_ort_required", NULL));
+	
+	/* Require the OMPi device functionality */
+	if (__needs_devices)
+		bld_autoinits_add(FuncCallStmt("_ort_modules_required", NULL));
+}
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
@@ -107,8 +202,6 @@ static int cur_taskgroup_line = 0;
  * symbol table, we record its specifiers/declarator so as to
  * find it later if needed.
  */
-
-
 void ast_stmt_iteration_xform(aststmt *t)
 {
 	switch ((*t)->subtype)
@@ -170,6 +263,10 @@ void ast_stmt_labeled_xform(aststmt *t)
 	ast_stmt_xform(&((*t)->body));
 }
 
+SET_TYPE_IMPLEMENT(fbstmts);
+set(fbstmts) funcbodycp;
+bool ingpufuncdef = false;
+
 
 /* Only statement types that matter are considered. */
 void ast_stmt_xform(aststmt *t)
@@ -207,14 +304,51 @@ void ast_stmt_xform(aststmt *t)
 			ast_stmt_xform(&((*t)->body));
 			break;
 		case DECLARATION:
-			xt_declaration_xform(t);   /* transform & declare */
+			ast_xt_declaration_xform(t);   /* transform & declare */
 			break;
 		case FUNCDEF:
 		{
 			symbol  fsym = decl_getidentifier_symbol((*t)->u.declaration.decl);
 			stentry f    = symtab_get(stab, fsym, FUNCNAME);
-			
-			assert(f == NULL || f->funcdef == NULL); /* should not be def'ed twice */
+
+			/* Before doing anything else, we need to check/transform the return
+			 * type of the function in case it is a new struct/union/enum.
+			 */
+			ast_xt_suedecl_xform(t);
+			if ((*t)->type == STATEMENTLIST) /* was broken after all */
+			{
+				ast_xt_declaration_xform(&(*t)->u.next);  /* declare the struct */
+				t = &((*t)->body);
+			}
+
+			if (!xformingForHOST)  /* Offloaded version of the function */
+			{
+				scope_start(stab);         /* New scope here */
+
+				/* See corresponding comments below (for the host) */
+				if ((*t)->u.declaration.dlist) /* Old style */
+				{
+					ast_xt_dlist_array2pointer((*t)->u.declaration.dlist);
+					ast_stmt_xform(&((*t)->u.declaration.dlist));
+				}
+				else                           /* Normal; has paramtypelist */
+				{
+					ast_xt_barebones_substitute(&((*t)->u.declaration.spec),
+					                            &((*t)->u.declaration.decl));
+					ast_xt_decl_array2pointer((*t)->u.declaration.decl->decl->u.params);
+					ast_declare_function_params((*t)->u.declaration.decl);
+				}
+
+				ast_stmt_xform(&((*t)->body));
+
+				scope_end(stab);           /* Scope done! */
+				break;                     /* done */
+			}
+
+			/* Normal path (transforming for the host) 
+			 */
+
+			assert(f==NULL || f->funcdef==NULL); /* should not be def'ed twice */
 			
 			/* First declare the function & store its definition stmt */
 			if (f == NULL)
@@ -225,36 +359,64 @@ void ast_stmt_xform(aststmt *t)
 			}
 			f->funcdef = *t;
 			
-			if (decltarg_id_isknown(fsym)) /* Note that we have a #declare function */
+			if (decltarg_id_isknown(fsym)) /* Note that we have a #declare func */
 			{
 				inDeclTarget++;
 				decltarg_bind_id(f);  /* Mark it, too */
 			}
-			
+
+			/* Create copies for all device targets */
+			if (codetargs_function_is_offloaded(fsym))
+				codetargs_userfuncdef_add(*t);
+
 			scope_start(stab);         /* New scope here */
 
 			if ((*t)->u.declaration.dlist) /* Old style */
 			{
 				/* Take care of array params *before* declaring them */
-				xt_dlist_array2pointer((*t)->u.declaration.dlist);  /* !!array params */
+				ast_xt_dlist_array2pointer((*t)->u.declaration.dlist);/* array params */
 				ast_stmt_xform(&((*t)->u.declaration.dlist));  /* declared themselves */
 			}
 			else                           /* Normal; has paramtypelist */
 			{
-				xt_barebones_substitute(&((*t)->u.declaration.spec),
-				                        &((*t)->u.declaration.decl));
+				ast_xt_barebones_substitute(&((*t)->u.declaration.spec),
+										&((*t)->u.declaration.decl));
 				/* Take care of array params *before* declaring them */
-				xt_decl_array2pointer((*t)->u.declaration.decl->decl->u.params);
+				ast_xt_decl_array2pointer((*t)->u.declaration.decl->decl->u.params);
 				ast_declare_function_params((*t)->u.declaration.decl);/* decl manualy */
 			}
+
 			ast_stmt_xform(&((*t)->body));
 			tp_fix_funcbody_gtpvars((*t)->body);    /* take care of gtp vars */
+
+			scope_end(stab);           /* Scope done! */
+			
+			/* Transform all copies */
+			if (codetargs_function_is_offloaded(fsym))
+			{
+				int i, _xfor;
+				symbol _xfun;
+
+				/* Backup; only needed to restore after the last offloaded function */
+				_xfor = xformingFor;
+				_xfun = xformingFunc;
+
+				for (i = 1; i < __codetarg_num; i++)
+				{
+					aststmt duf = codetargs_get_userfuncdef(i, fsym);
+					ast_stmt_parent((*t)->parent, duf);
+					xformingFor = i;
+					xformingFunc = fsym;
+					ast_stmt_xform(&duf);  /* duf won't change */
+				}
+
+				xformingFor = _xfor;   /* Restore */
+				xformingFunc = _xfun;
+			}
 
 			if (processmode)
 				analyze_pointerize_sgl(*t);        /* just replace them with pointers */
 
-			scope_end(stab);           /* Scope done! */
-			
 			if (decltarg_id_isknown(fsym))  /* #declare function no more */
 				inDeclTarget--;
 			break;
@@ -262,10 +424,17 @@ void ast_stmt_xform(aststmt *t)
 		case ASMSTMT:
 			break;
 		case OMPSTMT:
-			if (enableOpenMP || testingmode) ast_omp_xform(t);
+		{
+			void ast_omp_xform(aststmt *t);
+			if (enableOpenMP || testingmode) 
+				ast_omp_xform(t);
 			break;
+		}
 		case OX_STMT:
-			if (enableOmpix || testingmode) ast_ompix_xform(t);
+			if (enableOmpix || testingmode) 
+				ast_ompix_xform(t);
+			break;
+		default:
 			break;
 	}
 }
@@ -280,6 +449,7 @@ void ast_expr_xform(astexpr *t)
 		case CONDEXPR:
 			ast_expr_xform(&((*t)->u.cond));
 		/* Then continue below */
+		case IDENT:
 		case FUNCCALL:
 		case BOP:
 		case ASS:
@@ -299,14 +469,19 @@ void ast_expr_xform(astexpr *t)
 			ast_expr_xform(&((*t)->left));
 			break;
 		case CASTEXPR:
-			xt_barebones_substitute(&((*t)->u.dtype->spec), &((*t)->u.dtype->decl));
+			ast_xt_barebones_substitute(&((*t)->u.dtype->spec), 
+			                            &((*t)->u.dtype->decl));
 			ast_expr_xform(&((*t)->left));
 			break;
 		case UOP:
-			if ((*t)->opid == UOP_sizeoftype || (*t)->opid == UOP_typetrick)
-				xt_barebones_substitute(&((*t)->u.dtype->spec), &((*t)->u.dtype->decl));
+			if ((*t)->opid == UOP_sizeoftype || (*t)->opid == UOP_alignoftype || 
+			    (*t)->opid == UOP_typetrick)
+				ast_xt_barebones_substitute(&((*t)->u.dtype->spec), 
+				                            &((*t)->u.dtype->decl));
 			else
 				ast_expr_xform(&((*t)->left));
+			break;
+		default:
 			break;
 	}
 }
@@ -321,38 +496,9 @@ void ast_expr_xform(astexpr *t)
 
 void ast_ompcon_xform(ompcon *t)
 {
-	if ((*t)->body)     /* barrier & flush don't have a body! */
+	if ((*t)->body)
 		ast_stmt_xform(&((*t)->body));
 }
-
-
-static
-aststmt linepragma(int line, symbol file)
-{
-	return ((cppLineNo) ? verbit("# %d \"%s\"", line, file->name) : verbit(""));
-}
-
-
-/* This simply prints the directive into a string and encloses it
- * in comments, adding also the source line number.
- * It returns a verbatim node with the comment.
- */
-aststmt ompdir_commented(ompdir d)
-{
-	static str bf = NULL;
-	aststmt    st;
-
-	if (bf == NULL) bf = Strnew();
-	str_printf(bf, "/* (l%d) ", d->l);
-	ast_ompdir_print(bf, d);
-	str_printf(bf, " */");
-
-	st = BlockList(Verbatim(strdup(str_string(bf))),
-	               linepragma(d->l, d->file));
-	str_truncate(bf);
-	return (st);
-}
-
 
 /**
  * If the original array was declared with its 1st dimension size missing,
@@ -372,8 +518,8 @@ astdecl fix_array_decl_copy(astdecl copy, astdecl orig)
 	
 	if (ic == 0)
 		exit_error(2, "(%s, line %d): cannot determine missing dimension "
-		              "size of '%s'\n", orig->file->name, orig->l, 
-		              decl_getidentifier_symbol(orig)->name);
+					  "size of '%s'\n", orig->file->name, orig->l, 
+					  decl_getidentifier_symbol(orig)->name);
 	arr_dimension_size(copy, 0, numConstant(ic));
 	return (copy);
 }
@@ -397,8 +543,8 @@ astdecl xform_clone_declonly(stentry e)
 			fix_array_decl_copy(decl, e->idecl);
 		else
 			exit_error(2, "(%s, line %d): '%s' cannot be cloned; "
-			              "unknown dimension size\n", 
-			              e->decl->file->name, e->decl->l, e->key->name);
+						  "unknown dimension size\n", 
+						  e->decl->file->name, e->decl->l, e->key->name);
 	}
 	return (decl);
 }
@@ -415,10 +561,12 @@ astdecl xform_clone_declonly(stentry e)
  * @param initer  An optional initializer
  * @param mkptr   If true the variable will be declared as a pointer
  * @param snew    An optional new name for the variable
+ * @param skip    If 1, skip storage class specifiers; if 2, also skip
+ *                type qualifiers; otherwise skip nothing.
  * @return        A statement with the declaration
  */
-inline aststmt 
-xform_clone_declaration(symbol s, astexpr initer, bool mkptr, symbol snew)
+static aststmt 
+_clone_declaration(symbol s, astexpr initer, bool mkptr, symbol snew, int skip)
 {
 	stentry e    = symtab_get(stab, s, IDNAME);
 	astdecl decl = xform_clone_declonly(e);
@@ -432,9 +580,26 @@ xform_clone_declaration(symbol s, astexpr initer, bool mkptr, symbol snew)
 	if (mkptr)    /* Turn to pointer */
 		decl = decl_topointer(decl);
 	return Declaration(
-	         ast_spec_copy_nosc(e->spec),
-	         initer ? InitDecl(decl, initer) : decl
-	       );
+		       skip == 1 ? ast_spec_copy_nosc(e->spec) :
+		                   skip == 2 ? ast_spec_copy_nosc_notq(e->spec) : 
+		                               ast_spec_copy(e->spec),
+		       initer ? InitDecl(decl, initer) : decl
+		     );
+}
+
+
+/* TODO: "const" is not reproduced giving a warning */
+aststmt 
+xform_clone_declaration_nosc(symbol s, astexpr initer, bool mkptr, symbol snew)
+{
+	return _clone_declaration(s, initer, mkptr, snew, 1);
+}
+
+
+aststmt 
+xform_clone_declaration_nosc_notq(symbol s,astexpr initr,bool mkptr,symbol snew)
+{
+	return _clone_declaration(s, initr, mkptr, snew, 2);
 }
 
 
@@ -444,10 +609,12 @@ xform_clone_declaration(symbol s, astexpr initer, bool mkptr, symbol snew)
  * @param funcname  The function whose declaration we want to reproduce
  * @return          A statement with the declaration
  */
-inline aststmt xform_clone_funcdecl(symbol funcname)
+aststmt xform_clone_funcdecl(symbol funcname)
 {
 	stentry func = symtab_get(stab, funcname, FUNCNAME);
-	assert(func != NULL);
+	if (!func)
+		return NULL;
+	//assert(func != NULL || fprintf(stderr, "%s\n", funcname->name));
 	return (Declaration(ast_spec_copy(func->spec), ast_decl_copy(func->decl)));
 }
 
@@ -466,7 +633,7 @@ int xform_implicit_barrier_is_needed(ompcon t)
 	/* We must go up the tree to find the closest BlockList ancestor who has
 	 * us as the rightmost leaf (i.e. last statement).
 	 */
-	for (; p->parent->type == STATEMENTLIST && p->parent->body == p; p = p->parent)
+	for (; p->parent->type == STATEMENTLIST && p->parent->body == p; p=p->parent)
 		;
 	/* Now, climb up the compounds */
 	for (; p->parent->type == COMPOUND; p = p->parent)
@@ -477,7 +644,7 @@ int xform_implicit_barrier_is_needed(ompcon t)
 		/* Now this statement must be a convenient & blocking one; loops won't do */
 		t = p->u.omp;
 		if (t->type == DCPARSECTIONS || t->type == DCSECTIONS ||
-		    t->type == DCPARALLEL || t->type == DCSINGLE)
+			t->type == DCPARALLEL || t->type == DCSINGLE)
 			if (xc_ompcon_get_clause(t, OCNOWAIT) == NULL)
 				return (0);  /* Not needed after all! */
 	}
@@ -485,7 +652,11 @@ int xform_implicit_barrier_is_needed(ompcon t)
 }
 
 
-void xform_master(aststmt *t)
+/* This is the basic function used when calling xform_masked or 
+ * the (deprecated) xform_master.
+ */
+static 
+void filter_execution(aststmt *t, astexpr filterexpr)
 {
 	aststmt s = (*t)->u.omp->body, parent = (*t)->parent, v;
 	bool    parisif;
@@ -509,21 +680,48 @@ void xform_master(aststmt *t)
 	 * following "else" statement.
 	 */
 	*t = Block3(
-	       v,
-	       If( /* omp_get_thread_num() == 0 */
-	         BinaryOperator(
-	           BOP_eqeq,
-	           Call0_expr("omp_get_thread_num"),
-	           numConstant(0)
-	         ),
-	         s,
-	         NULL
-	       ),
-	       linepragma(s->l + 1 - parisif, s->file)
-	     );
+		   v,
+		   If( /* omp_get_thread_num() == filterexpr */
+			 BinaryOperator(
+			   BOP_eqeq,
+			   Call0_expr("omp_get_thread_num"),
+			   Parenthesis(filterexpr ? filterexpr : ZeroExpr())
+			 ),
+			 s,
+			 NULL
+		   ),
+		   linepragma(s->l + 1 - parisif, s->file)
+		 );
 	if (parisif)
 		*t = Compound(*t);
-	ast_stmt_parent(parent, *t);
+	(*t)->parent = parent;
+}
+
+
+/* OpenMP V5.1 2.8 page 104 */
+void xform_masked(aststmt *t)
+{
+	ompclause c;
+	astexpr filterexpr = NULL;
+
+	/* First transform the body */
+	ast_stmt_xform(&((*t)->u.omp->body));
+
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCFILTER)) != NULL)
+		filterexpr = ast_expr_copy(c->u.expr);
+
+	filter_execution(t, filterexpr);
+}
+
+
+/* Deprecated as of V5.1
+ */
+void xform_master(aststmt *t)
+{
+	/* First transform the body */
+	ast_stmt_xform(&((*t)->u.omp->body));
+
+	filter_execution(t, NULL);
 }
 
 
@@ -534,196 +732,23 @@ void xform_master(aststmt *t)
  * should *always* be enlosed into a compound statement.
  */
 
-
-	/* OpenMP V4.5: doacross synchronization 
-	 */
-void xform_ordered_doacross(aststmt *t)
-{
-	aststmt   s = (*t)->u.omp->body, parent = (*t)->parent, 
-	          v = ompdir_commented((*t)->u.omp->directive);
-	ompclause cl;
-	ompcon    enclosing;
-	int       i, ordnum, ncla;
-	symbol    *indices;
-	astexpr   args, vec, initer;
-
-	/* Find enclosing #for and get its ordered clause parameter */
-	enclosing = ast_get_enclosing_ompcon((*t)->parent, 0);
-	if ((enclosing->type != DCFOR && enclosing->type != DCFOR_P) || 
-	    !(cl = xc_ompcon_get_clause(enclosing, OCORDEREDNUM)))
-		exit_error(1, "(%s, line %d) openmp error:\n\t"
-			"stand-alone ordered constructs should be closely nested in\n\t"
-			"doacross loops.\n",
-			(*t)->u.omp->directive->file->name, (*t)->u.omp->directive->l);
-
-	/* Get loop nest depth */
-	ordnum = cl->subtype; 
-	if (ordnum <= 0)
-		exit_error(1, "(%s, line %d) openmp error:\n\t"
-			"ordered loop nest depth must be > 0.\n",
-			(*t)->u.omp->directive->file->name, (*t)->u.omp->directive->l);
-
-	/* Get the depend clause(s) */
-	cl = xc_ompcon_get_clause((*t)->u.omp, OCDEPEND);
-	if (!cl)    /* impossible for stand-alone ordered (see parser.y) */
-		exit_error(1, "(%s, line %d) openmp error:\n\t"
-			"stand-alone ordered constructs should contain depend clause(s).\n",
-			(*t)->u.omp->directive->file->name, (*t)->u.omp->directive->l);
-	if (cl->subtype != OC_source && cl->subtype != OC_sink)   /* impossible;  */
-		exit_error(1, "(%s, line %d) openmp error:\n\t"         /* see parser.y */
-			"stand-alone ordered constructs should contain depend(source) or\n\t"
-			"depend(sink: ) clause(s).\n",
-			(*t)->u.omp->directive->file->name, (*t)->u.omp->directive->l);
-
-	/* Get the names of the loop nest indices (FIXME: we assume they are ints) */
-	indices = ompfor_get_indices(enclosing->body, ordnum);
-		
-	if (cl->subtype == OC_source)
-	{
-		args = Identifier(indices[0]);
-		for (i = 1; i < ordnum; i++)
-			args = CommaList(args, Identifier(indices[i]));
-		v = BlockList(
-					v,
-					FuncCallStmt(
-						IdentName("ort_doacross_post"), 
-						Comma2(
-							IdentName(DOACCPARAMS),
-							CastedExpr(         /* (long[]) { indices } */
-								Casttypename(
-									Declspec(SPEC_long),
-									AbstractDeclarator(
-										NULL,
-										ArrayDecl(NULL, NULL, NULL)
-									)
-								),
-								BracedInitializer(args)
-							)
-						)
-					)
-				);
-	}
-	else   /* sink */
-	{
-		initer = NULL;
-		ncla = 0;
-		cl = xc_ompcon_get_every_clause((*t)->u.omp, OCDEPEND);  /* memory leak */
-		do
-		{
-			ncla++;
-			vec = (cl->type == OCLIST) ? cl->u.list.elem->u.expr : cl->u.expr;
-			args = NULL;
-			for (i = 0; i < ordnum; i++)
-			{
-				if ((i != ordnum-1 && vec->type != COMMALIST) ||   /* sanity */
-						(i == ordnum-1 && vec->type == COMMALIST))
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-						"sink indices (%d) are %s than the doacrros loop indices (%d).\n",
-						(*t)->u.omp->directive->file->name, (*t)->u.omp->directive->l,
-						i+1, (i == ordnum-1) ? "more" : "fewer", ordnum);
-				if (i != ordnum-1)
-				{
-					assert(vec->left->left->type == IDENT);
-					if (vec->left->left->u.sym != indices[i])
-						exit_error(1, "(%s, line %d) openmp error:\n\t"
-							"sink index '%s' does not correspond to loop index #%d (%s).\n",
-							(*t)->u.omp->directive->file->name, (*t)->u.omp->directive->l,
-							vec->left->left->u.sym->name, i+1, indices[i]->name); 
-					args = args ? CommaList(args, ast_expr_copy(vec->left)) : ast_expr_copy(vec->left);
-					vec = vec->right;
-				}
-				else
-				{
-					assert(vec->left->type == IDENT);
-					if (vec->left->u.sym != indices[i])
-						exit_error(1, "(%s, line %d) openmp error:\n\t"
-							"sink index '%s' does not correspond to loop index #%d (%s).\n",
-							(*t)->u.omp->directive->file->name, (*t)->u.omp->directive->l,
-							vec->left->u.sym->name, i+1, indices[i]->name); 
-					args = args ? CommaList(args, ast_expr_copy(vec)) : ast_expr_copy(vec);
-				}
-			}
-			initer = initer ? CommaList(initer, args) : args;
-			if (cl->type != OCLIST)
-				break;
-			else
-				cl = cl->u.list.next;
-		}
-		while (cl != NULL);
-		
-		v = BlockList(
-					v,
-					FuncCallStmt(
-						IdentName("ort_doacross_wait"), 
-						Comma3(
-							IdentName(DOACCPARAMS),
-							numConstant(ncla), 
-							CastedExpr(         /* (int[]) { deps } */
-								Casttypename(
-									Declspec(SPEC_long),
-									AbstractDeclarator(
-										NULL,
-										ArrayDecl(NULL, NULL, NULL)
-									)
-								),
-								BracedInitializer(initer)
-							)
-						)
-					)
-				);
-	}
-	free(indices);
-	ast_free(*t);
-	*t = v;
-	ast_stmt_parent(parent, *t);
-}
-
-
-void xform_ordered(aststmt *t)
-{
-	aststmt s = (*t)->u.omp->body, parent = (*t)->parent, v;
-	bool    stlist;   /* See comment above */
-
-	if (OMPCON_IS_STANDALONE((*t)->u.omp))
-	{
-		xform_ordered_doacross(t);
-		return;
-	}
-	
-	/* Good ol' ORDERED */
-	stlist = ((*t)->parent->type == STATEMENTLIST ||
-						(*t)->parent->type == COMPOUND);
-
-	v = ompdir_commented((*t)->u.omp->directive);
-	(*t)->u.omp->body = NULL;     /* Make it NULL so as to free t easily */
-	ast_free(*t);                 /* Get rid of the OmpStmt */
-
-	*t = Block5(
-				v, 
-				Call0_stmt("ort_ordered_begin"),
-				s,
-				Call0_stmt("ort_ordered_end"),
-				linepragma(s->l + 1 - (!stlist), s->file)
-			);
-	if (!stlist)
-		*t = Compound(*t);
-	ast_stmt_parent(parent, *t);
-}
-
-
 void xform_critical(aststmt *t)
 {
-	aststmt s = (*t)->u.omp->body, parent = (*t)->parent, v;
+	aststmt s, parent, v;
 	char    lock[128];
 	bool    stlist;   /* See comment above */
+	
+	/* First transform the body */
+	ast_stmt_xform(&((*t)->u.omp->body));
 
+	s = (*t)->u.omp->body;
+	parent = (*t)->parent;
 	v = ompdir_commented((*t)->u.omp->directive); /* Put directive in comments */
-	stlist = ((*t)->parent->type == STATEMENTLIST ||
-	          (*t)->parent->type == COMPOUND);
+	stlist = (parent->type == STATEMENTLIST || parent->type == COMPOUND);
 
 	/* A lock named after the region name */
 	if ((*t)->u.omp->directive->u.region)
-		snprintf(lock, 127, "_ompi_crity_%s", (*t)->u.omp->directive->u.region->name);
+		snprintf(lock,127,"_ompi_crity_%s", (*t)->u.omp->directive->u.region->name);
 	else
 		strcpy(lock, "_ompi_crity");
 
@@ -731,174 +756,102 @@ void xform_critical(aststmt *t)
 	ast_free(*t);                /* Get rid of the OmpStmt */
 
 	if (!symbol_exists(lock))    /* Check for the lock */
-		bld_globalvar_add(Declaration(Declspec(SPEC_void),   /* Don't use omp_lock_t */
-		                         InitDecl(
-		                           Declarator(
-		                             Pointer(),
-		                             IdentifierDecl(Symbol(lock))
-		                           ),
-		                           NullExpr()
-		                         )));
+		bld_globalvar_add(
+			Declaration(
+			  Declspec(SPEC_void), /* Dont use omp_lock_t */
+			  InitDecl(
+			    Declarator(Pointer(),IdentifierDecl(Symbol(lock))),
+			    NullExpr()
+			  )
+			)
+		)->isindevenv = due2INJNOMAP;    /* make sure it is never mapped */
+
 	*t = Block5(
-	       v,
-	       FuncCallStmt(   /* ort_critical_begin(&lock); */
-	         IdentName("ort_critical_begin"),
-	         UOAddress(IdentName(lock))
-	       ),
-	       s,
-	       FuncCallStmt(   /* ort_critical_end(&lock); */
-	         IdentName("ort_critical_end"),
-	         UOAddress(IdentName(lock))
-	       ),
-	       linepragma(s->l + 1 - (!stlist), s->file)
-	     );
+		v,
+		FuncCallStmt("_ort_critical_begin", UOAddress(IdentName(lock))),
+		s,
+		FuncCallStmt("_ort_critical_end", UOAddress(IdentName(lock))),
+		linepragma(s->l + 1 - (!stlist), s->file)
+		);
 
 	if (!stlist)
 		*t = Compound(*t);
-	ast_stmt_parent(parent, *t);
+	(*t)->parent = parent;
 }
 
 
-void xform_taskgroup(aststmt *t)
-{
-	aststmt s = (*t)->u.omp->body, parent = (*t)->parent, v;
-	bool    stlist;   /* See comment above */
-	char    clabel[23];
-
-	snprintf(clabel, 23, "CANCEL_taskgroup_%d", cur_taskgroup_line);
-	
-	v = ompdir_commented((*t)->u.omp->directive); /* Put directive in comments */
-	stlist = ((*t)->parent->type == STATEMENTLIST ||
-	          (*t)->parent->type == COMPOUND);
-
-	(*t)->u.omp->body = NULL;    /* Make it NULL so as to free it easily */
-	ast_free(*t);                /* Get rid of the OmpStmt */
-
-	*t = Block5(
-	       v,
-	       Call0_stmt("ort_entering_taskgroup"),
-	       s,
-	       Labeled(
-	         Symbol(clabel), /* label used for cancel */
-	         Call0_stmt("ort_leaving_taskgroup")
-	       ),
-	       linepragma(s->l + 1 - (!stlist), s->file)
-	     );
-
-	if (!stlist)
-		*t = Compound(*t);
-	ast_stmt_parent(parent, *t);
-}
-
-
-void xform_atomic(aststmt *t)
-{
-	aststmt s = (*t)->u.omp->body, parent = (*t)->parent, v;
-	astexpr ex = s->u.expr;
-	bool    stlist;   /* See comment above */
-
-	if ((s->type != EXPRESSION) ||
-	    (ex->type != POSTOP && ex->type != PREOP && ex->type != ASS))
-		exit_error(1, "(%s, line %d) openmp error:\n\t"
-		           "non-compliant ATOMIC expression.\n",
-		           (*t)->u.omp->directive->file->name, (*t)->u.omp->directive->l);
-
-	v = ompdir_commented((*t)->u.omp->directive); /* Put directive in comments */
-	stlist = ((*t)->parent->type == STATEMENTLIST ||
-	          (*t)->parent->type == COMPOUND);
-
-	(*t)->u.omp->body = NULL;     /* Make it NULL so as to free t easily */
-	ast_free(*t);                 /* Get rid of the OmpStmt */
-
-	if (ex->type == ASS &&
-	    (ex->right->type != IDENT && !xar_expr_is_constant(ex->right)))
-	{
-		aststmt tmp;
-
-		tmp = Declaration(
-		        (ex->left->type != IDENT ?
-		         Declspec(SPEC_long) :
-		         ast_spec_copy_nosc(
-		           symtab_get(stab, ex->left->u.sym, IDNAME)->spec)
-		        ),
-		        InitDecl(
-		          Declarator(NULL, IdentifierDecl(Symbol("__tmp"))),
-		          ex->right
-		        )
-		      );
-		ex->right = IdentName("__tmp");
-		*t = Compound(
-		       Block6(
-		         v, tmp, Call0_stmt("ort_atomic_begin"), s,
-		         Call0_stmt("ort_atomic_end"),
-		         linepragma(s->l + 1 - (!stlist), s->file)
-		       )
-		     );
-	}
-	else
-	{
-		*t = Block5(
-		       v, Call0_stmt("ort_atomic_begin"), s, Call0_stmt("ort_atomic_end"),
-		       linepragma(s->l + 1 - (!stlist), s->file)
-		     );
-		if (!stlist)
-			*t = Compound(*t);
-	}
-	ast_stmt_parent(parent, *t);
-}
-
-
+/* Ignore the variable list and replace by a call to __atomic_thread_fence() */
 void xform_flush(aststmt *t)
 {
-	aststmt parent = (*t)->parent, v;
+	aststmt parent = (*t)->parent, v = ompdir_commented((*t)->u.omp->directive);
 
-	v = ompdir_commented((*t)->u.omp->directive);  /* Put directive in comments */
+#ifdef HAVE_NEW_ATOMICS
+	char *memorder = "__ATOMIC_SEQ_CST";     /* by default */ 
+	if ((*t)->u.omp->directive->clauses)
+		switch ((*t)->u.omp->directive->clauses->type)
+		{
+			case OCACQUIRE: memorder = "__ATOMIC_ACQUIRE"; break;
+			case OCRELEASE: memorder = "__ATOMIC_RELEASE"; break;
+			case OCACQREL:  memorder = "__ATOMIC_ACQ_REL"; break;
+			default: break;
+		}
 	ast_free(*t);                                  /* Cut the tree here */
+	*t = BlockList(v, FuncCallStmt("__atomic_thread_fence",
+	                               Identifier(Symbol(memorder))));
+#else
 	/* flush occurs ONLY as a blocklist */
+	ast_free(*t);                                  /* Cut the tree here */
 	*t = BlockList(v, Call0_stmt("ort_fence"));
-	ast_stmt_parent(parent, *t);                   /* This MUST BE DONE!! */
+#endif
+	(*t)->parent = parent;
 }
 
-/* Used to be a macro in ast_xform.h. Was turned into a function to incorporate
- * cancel logic.
+
+/** 
+ * Produce a barrier synchronization call with ioncorprated cancel logic.
+ * @param reason The reason of adding the barrier (only OMPT needs this)
+ * @return The statement
  */
-aststmt BarrierCall()
+aststmt BarrierCall(ompbar_e reason)
 {
 	char label[23], mabel[23];
 	
-	if (!cur_parallel_line && !cur_taskgroup_line)
-		return Call0_stmt("ort_barrier_me");
+	if ((!cur_parallel_line && !cur_taskgroup_line) || xformingFor == CODETARGID(vulkan))
+		return Call_stmt("_ort_barrier_me", numConstant(reason));
 	if (cur_parallel_line && !cur_taskgroup_line)
 	{
 		snprintf(label, 23, "CANCEL_parallel_%d", cur_parallel_line);
-		/* if(ort_barrier_me()) goto <label>; */
+		/* if(_ort_barrier_me()) goto <label>; */
 		return If(BinaryOperator(BOP_eqeq, 
-	                             Call0_expr("ort_barrier_me"), numConstant(1)), 
-	              Goto(Symbol(label)), 
-	              NULL);
+		                         Call_expr("_ort_barrier_me", numConstant(reason)), 
+		                         OneExpr()), 
+		          Goto(Symbol(label)), 
+		          NULL);
 	}
 	if (!cur_parallel_line && cur_taskgroup_line)
 	{
 		snprintf(label, 23, "CANCEL_taskgroup_%d", cur_taskgroup_line);
-		/* if(ort_barrier_me()) goto <label>; */
+		/* if(_ort_barrier_me() goto <label>; */
 		return If(BinaryOperator(BOP_eqeq, 
-	                             Call0_expr("ort_barrier_me"), numConstant(2)), 
-	              Goto(Symbol(label)), 
-	              NULL);
+		                         Call_expr("_ort_barrier_me", numConstant(reason)), 
+		                        numConstant(2)), 
+		          Goto(Symbol(label)), 
+		          NULL);
 	}
 	/* 4th case: both parallel and taskgroup constructs active */
 	snprintf(label, 23, "CANCEL_parallel_%d", cur_parallel_line);
 	snprintf(mabel, 23, "CANCEL_taskgroup_%d", cur_taskgroup_line);
-	Switch(Call0_expr("ort_barrier_me"),
-	  Compound(
-	    Block3(
-	      Case(numConstant(0), Break()), 
-	      Case(numConstant(1), Goto(Symbol(label))),
-	      Case(numConstant(2), Goto(Symbol(mabel)))
-	    )
-	  )
-	);
+	return Switch(Call_expr("_ort_barrier_me", numConstant(reason)),
+	         Compound(
+	           Block3(
+	             Case(ZeroExpr(), Break()), 
+	             Case(OneExpr(), Goto(Symbol(label))),
+	             Case(numConstant(2), Goto(Symbol(mabel)))
+	           )
+	         )
+	       );
 }
+
 
 void xform_barrier(aststmt *t)
 {
@@ -906,8 +859,8 @@ void xform_barrier(aststmt *t)
 
 	v = ompdir_commented((*t)->u.omp->directive);
 	ast_free(*t);
-	*t = BlockList(v, BarrierCall());
-	ast_stmt_parent(parent, *t);
+	*t = BlockList(v, BarrierCall(OMPBAR_EXPLICIT));
+	(*t)->parent = parent;
 }
 
 
@@ -917,9 +870,8 @@ void xform_taskwait(aststmt *t)
 
 	v = ompdir_commented((*t)->u.omp->directive);
 	ast_free(*t);
-	*t = BlockList(v, FuncCallStmt(IdentName("ort_taskwait"),
-	                               numConstant(0)));
-	ast_stmt_parent(parent, *t);
+	*t = BlockList(v, FuncCallStmt("_ort_taskwait", ZeroExpr()));
+	(*t)->parent = parent;
 }
 
 
@@ -930,152 +882,8 @@ void xform_taskyield(aststmt *t)
 	v = ompdir_commented((*t)->u.omp->directive);
 	ast_free(*t);
 	*t = v;            /* Just ignore it for now */
-
-	ast_stmt_parent(parent, *t);
+	(*t)->parent = parent;
 }
-
-
-static void cancel_error(aststmt *t, char *ctype, char *etype)
-{
-	exit_error(1, "(%s, line %d) openmp error:\n\t"
-	           "\"cancel %s\" must be closely nested inside a \"%s\" construct\n",
-	           (*t)->u.omp->directive->file->name, (*t)->u.omp->directive->l,
-	           ctype, etype);
-}
-
-
-void xform_cancel_type(aststmt *t, int *type, char label[22])
-{
-	ompclause c;
-	ompcon    enclosing_con = ast_get_enclosing_ompcon((*t)->parent, 0);
-
-	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCPARALLEL)) != NULL)
-	{
-		if (enclosing_con->type != DCPARALLEL)
-			cancel_error(t, "parallel", "parallel");
-
-		*type = 0;
-	}
-	else
-		if ((c = xc_ompcon_get_clause((*t)->u.omp, OCTASKGROUP)) != NULL)
-		{
-			if (enclosing_con->type != DCTASK)
-				cancel_error(t, "taskgroup", "task");
-
-			*type = 1;
-		}
-		else
-			if ((c = xc_ompcon_get_clause((*t)->u.omp, OCFOR)) != NULL)
-			{
-				if (enclosing_con->type != DCFOR && enclosing_con->type != DCFOR_P)
-					cancel_error(t, "for", "for");
-
-				*type = 2;
-			}
-			else
-			{
-				c = xc_ompcon_get_clause((*t)->u.omp, OCSECTIONS);
-				if (enclosing_con->type != DCSECTIONS)
-					cancel_error(t, "sections", "sections");
-
-				*type = 3;
-			}
-	assert(c != NULL);
-
-	snprintf(label, 22, "CANCEL_%s_%d", ompdirnames[enclosing_con->type],
-	         enclosing_con->l);
-}
-
-
-void xform_cancel(aststmt *t)
-{
-	astexpr   ifexpr = NULL;
-	aststmt   parent = (*t)->parent, v;
-	int       type = -1;
-	char      label[22];
-	ompclause c;
-
-	/* Find and store "if" clause */
-	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCIF)) != NULL)
-		ifexpr = ast_expr_copy(c->u.expr);
-
-	/* Get label and type */
-	xform_cancel_type(t, &type, label);
-
-	v = ompdir_commented((*t)->u.omp->directive);
-	ast_free(*t);
-
-	if (ifexpr == NULL)
-		/* if (ort_enable_cancel(<type>))
-		 *   goto <label>;
-		 */
-		*t = BlockList(v,
-		               If(
-		                 FunctionCall(
-		                   IdentName("ort_enable_cancel"), numConstant(type)
-		                 ),
-		                 Goto(Symbol(label)),
-		                 NULL
-		               )
-		              );
-	else
-		/* if (<ifexpr>)
-		 *   if (ort_enable_cancel(<type>))
-		 *     goto <label>;
-		 * else
-		 *   if (ort_check_cancel(<type>))
-		 *     goto <label>;
-		 */
-		*t = BlockList(v,
-		               If(ifexpr,
-		                  If(
-		                    FunctionCall(
-		                      IdentName("ort_enable_cancel"), numConstant(type)
-		                    ),
-		                    Goto(Symbol(label)),
-		                    NULL
-		                  ),
-		                  If(
-		                    FunctionCall(
-		                      IdentName("ort_check_cancel"), numConstant(type)
-		                    ),
-		                    Goto(Symbol(label)),
-		                    NULL
-		                  )
-		                 )
-		              );
-	ast_stmt_parent(parent, *t);
-}
-
-
-void xform_cancellationpoint(aststmt *t)
-{
-	aststmt   parent = (*t)->parent, v;
-	int       type = -1;
-	char      label[22];
-
-	/* Get label and type */
-	xform_cancel_type(t, &type, label);
-
-	v = ompdir_commented((*t)->u.omp->directive);
-	ast_free(*t);
-
-	/* if (ort_check_cancel(<type>))
-	 *   goto <label>;
-	 */
-	*t = BlockList(v,
-	               If(
-	                 FunctionCall(
-	                   IdentName("ort_check_cancel"), numConstant(type)
-	                 ),
-	                 Goto(Symbol(label)),
-	                 NULL
-	               )
-	              );
-
-	ast_stmt_parent(parent, *t);
-}
-
 
 /* See below for comments regarding the following func, which declares 
  * fully all private-scope vars.
@@ -1103,6 +911,8 @@ void declare_private_dataclause_vars(ompclause t)
 		case OCMAP:
 			ast_declare_xlist_vars(t);
 			break;
+		default:
+			break;
 	}
 }
 
@@ -1126,7 +936,6 @@ void declare_private_dataclause_vars(ompclause t)
  * we transform the construct itself.
  * @param t the openmp statement
  */
-static
 void xform_ompcon_body(ompcon t)
 {
 	if (t->body->type == COMPOUND && t->body->body == NULL)
@@ -1139,7 +948,7 @@ void xform_ompcon_body(ompcon t)
 	 * there is any clause that uses outline in the body it will put __ort_denv
 	 * in the struct it creates.
 	 */
-	if (t->type == DCTARGETDATA || t->type == DCTARGET)
+	if (is_target_related(t->type))
 	{
 		aststmt tmp = get_denv_var_decl(true);
 		ast_declare_decllist_vars(tmp->u.declaration.spec, tmp->u.declaration.decl);
@@ -1151,292 +960,192 @@ void xform_ompcon_body(ompcon t)
 }
 
 
-/* Degenerate case: check whether an empty-bodied omp construct is given.
- * If so, replace it by a comment.
+/**
+ * Gets rid of an unsupported OpenMP directive and keeps only its body.
+ * Also displays a warning.
+ * 
+ * @param t the unsupported OpenMP statement
  */
-int empty_bodied_omp(aststmt *t, char *conname)
+void xform_unsupported(aststmt *t)
 {
-	if ((*t)->u.omp->body->type == COMPOUND && (*t)->u.omp->body->body == NULL)
+	aststmt d;
+
+	fprintf(stderr, "#pragma omp %s: currently unsupported; ignoring.\n", 
+	                ompdirnames[(*t)->u.omp->type]);
+
+	/* Get rid of the OMP directive */
+	d = (*t);
+	(*t) = (*t)->u.omp->body;
+	(*t)->parent = d->parent;
+}
+
+
+STACK_TYPE_IMPLEMENT(ompdirs);
+stack(ompdirs) ompdirectives;
+
+static void _omp_xform_with_ruleset(aststmt *t, ompdirt_e type)
+{
+	ompdiritem_t con;
+	int splcombtype;
+	int iscombpar = 0;
+	xfr_t *rule;
+	
+	if ((rule = codetarg_get_xformrule(xformingFor, type)) == NULL) 
 	{
-		ast_stmt_free(*t);
-		*t = verbit("/* (l%d) empty %s construct removed */", (*t)->l, conname);
-		return (1);
+		fprintf(stderr, "[%s] no %s rules for directive `%s'; exiting.", 
+		                __func__, codetarg_name(xformingFor), ompdirnames[type]);
+		exit(1);
 	}
-	return (0);
+	
+	/* (1) Find if the construct must be split or combined and act accordingly */
+	splcombtype = rule->action;
+	switch (splcombtype)
+	{
+		case XFR_ACTION_COMBSPLIT:
+			ccc_try_combining(t);
+			ccc_try_splitting(t);
+			break;
+		case XFR_ACTION_SPLIT:
+			if (type == DCPARFOR || type == DCPARSECTIONS) iscombpar = 1;
+			ccc_try_splitting(t);
+			break;
+		case XFR_ACTION_COMBINE:
+			ccc_try_combining(t);
+			break;
+		case XFR_ACTION_NONE:
+		default:
+			break;
+	}
+	
+	/* (2) Initialize and push a stack item with info about the construct */
+	con = smalloc(sizeof(struct ompdiritem_));
+	con->dirtype = (*t)->u.omp->type;
+	con->modulename = codetarg_name(xformingFor);
+	con->prevdirtype = type;
+	con->nparallel = 0;
+	con->ismasterworker = 0;
+	con->iscombpar = iscombpar;
+
+	/* (3) Push the construct into the stack */
+	stack_push(ompdirectives, con);
+
+	/* (4) Get the rule for the RESULTED type, if the construct changed */
+	if (splcombtype != XFR_ACTION_NONE)
+		rule = codetarg_get_xformrule(xformingFor, (*t)->u.omp->type);
+
+	/* (5) Call the transformation function */
+	rule->xform_func(t);
+
+	/* (6) Pop the construct from the stack */
+	stack_pop(ompdirectives);
+}
+
+
+/**
+ * Searches for an outer target construct in
+ * the current construct stack
+ *
+ * @return The target stack element
+ */
+stackelem(ompdirs) find_target_parent()
+{
+	stackelem(ompdirs) e;
+	for (e = ompdirectives->top; e; e = e->prev)
+		if (e->data->dirtype == DCTARGET 
+			|| e->data->dirtype == DCTARGETPARALLEL 
+			|| e->data->dirtype == DCTARGETPARFOR)
+			return e;
+	return NULL;
+}
+
+
+/**
+ * Searches for a perfectly nested parallel region 
+ * 
+ * @param t          The OpenMP construct, the body of which will be searched
+ * @param dircontype The type of construct to search for
+ * @return           The level of the discovered parallel region, otherwise 0
+ */
+int search_nested_construct(ompcon t, ompdirt_e dircontype)
+{
+	ompcon *tptr = &t;
+	int level = 1;
+
+	if (t == NULL) return 0;
+
+	while ((*tptr)->type != dircontype)
+	{
+		if (dircontype == DCPARALLEL && (*tptr)->type == DCPARFOR) break;
+		if ((*tptr == NULL) || ((*tptr)->body == NULL)) return 0;
+		if ((*tptr)->body->type == COMPOUND) 
+		{
+			if ((*tptr)->body->body && (*tptr)->body->body->type == OMPSTMT)
+			{
+				tptr = &((*tptr)->body->body->u.omp);
+				continue;
+			}
+		}
+		if ((*tptr)->body->type != OMPSTMT) return 0;
+		tptr = &((*tptr)->body->u.omp);
+		level++;
+	}
+
+	return level;
 }
 
 
 void ast_omp_xform(aststmt *t)
 {
-	int combined = 0;   /* for combined parallel for/sections */
+	ompdirt_e type = (*t)->u.omp->type;
 
 	/* First do a check on the clauses */
 	xc_validate_clauses((*t)->u.omp->type, (*t)->u.omp->directive->clauses);
 
-	switch ((*t)->u.omp->type)
+	if (!codetarg_get_xformrule(xformingForHOST, (*t)->u.omp->type))
 	{
-		case DCTHREADPRIVATE:
-			xform_threadprivate(t);
-			break;
-		case DCATOMIC:
-			ast_stmt_xform(&((*t)->u.omp->body));     /* First transform the body */
-			xform_atomic(t);
-			break;
-		case DCBARRIER:
-			xform_barrier(t);
-			break;
-		case DCTASKWAIT:
-			xform_taskwait(t);
-			break;
-		case DCTASKYIELD:
-			xform_taskyield(t);
-			break;
-		case DCCRITICAL:
-			ast_stmt_xform(&((*t)->u.omp->body));     /* First transform the body */
-			xform_critical(t);
-			break;
-		case DCFLUSH:
-			xform_flush(t);
-			break;
-		case DCMASTER:
-			ast_stmt_xform(&((*t)->u.omp->body));     /* First transform the body */
-			xform_master(t);
-			break;
-		case DCORDERED:
-			ast_stmt_xform(&((*t)->u.omp->body));     /* First transform the body */
-			xform_ordered(t);
-			break;
-		case DCTASK:
-			if (!empty_bodied_omp(t, "task"))
-			{
-				xform_ompcon_body((*t)->u.omp);
-				xform_task(t, taskoptLevel);
-			}
-			break;
-		case DCTASKGROUP:
-			if (!empty_bodied_omp(t, "taskgroup"))
-			{
-				int save_tgl = cur_taskgroup_line;
-				
-				cur_taskgroup_line = (*t)->l;    /* save */
-				xform_ompcon_body((*t)->u.omp);
-				xform_taskgroup(t);
-				cur_taskgroup_line = save_tgl;   /* restore */
-			}
-			break;
-		case DCSINGLE:
-			xform_ompcon_body((*t)->u.omp);
-			xform_single(t);
-			break;
-		case DCSECTIONS:
-			xform_ompcon_body((*t)->u.omp);
-			xform_sections(t);
-			break;
-		case DCSECTION:
-			/* To avoid falling into default case; Handled within
-			 * xform_ompcon_body of DCSECTIONS case.
-			 */
-			ast_ompcon_xform(&((*t)->u.omp));
-			break;
-		case DCFOR:
-		case DCFOR_P:       /* Need optimized transformation */
-			xform_ompcon_body((*t)->u.omp);
-			xform_for(t);
-			break;
-		case DCPARSECTIONS:
-		case DCPARFOR:
-		{
-			/* Here, we just create 2 separate statements; an openmp parallel and
-			 * and an openmp sections/for; the clauses are split and assigned to
-			 * the appropriate statement. The new sections/for statement assumes
-			 * a little different node in the tree.
-			 * We conclude by transforming the parallel statement.
-			 */
-			ompclause       pc = NULL, wc = NULL;
-			enum dircontype type = ((*t)->u.omp->type == DCPARFOR ?
-			                        DCFOR_P : DCSECTIONS);  /* Special node */
-
-			if (empty_bodied_omp(t, "combined parallel"))
-				break;
-
-			combined = 1;
-			if ((*t)->u.omp->directive->clauses)
-				xc_split_combined_clauses((*t)->u.omp->directive->clauses, &pc, &wc);
-			ast_ompclause_free((*t)->u.omp->directive->clauses);   /* Not needed */
-			(*t)->u.omp->type = DCPARALLEL;                   /* Change the node */
-			(*t)->u.omp->directive->type = DCPARALLEL;
-			(*t)->u.omp->directive->clauses = pc;
-			(*t)->u.omp->body = OmpStmt(                      /* New body */
-			                      OmpConstruct(
-			                        type,
-			                        OmpDirective(type, wc),
-			                        (*t)->u.omp->body
-			                      )
-			                    );
-			(*t)->u.omp->body->file =                    /* Fix infos */
-			  (*t)->u.omp->body->u.omp->file =
-			    (*t)->u.omp->body->u.omp->directive->file =
-			      (*t)->u.omp->directive->file;
-			(*t)->u.omp->body->l =
-			  (*t)->u.omp->body->u.omp->l =
-			    (*t)->u.omp->body->u.omp->directive->l =
-			      (*t)->u.omp->directive->l;
-			(*t)->u.omp->body->c =
-			  (*t)->u.omp->body->u.omp->c =
-			    (*t)->u.omp->body->u.omp->directive->c =
-			      (*t)->u.omp->directive->c;
-			ast_stmt_parent((*t)->parent, (*t));   /* Reparentize correctly */
-		}
-		/* continues directly to DCPARALLEL */
-		case DCPARALLEL:
-		{
-			int savescope = closest_parallel_scope;
-			int savecpl   = cur_parallel_line;
-			int savectgl  = cur_taskgroup_line;
-
-			if (empty_bodied_omp(t, "parallel"))
-				break;
-
-			cur_parallel_line = (*t)->l;
-			cur_taskgroup_line = 0; /* New team => forget old taskgroups */
-			if (enableAutoscope)
-				/*******************************/
-				/*          Agelos             */
-				/*******************************/
-				/* If it's already analyzed, do nothing.
-				* Else perform the analysis */
-				if (dfa_parreg_get_results(cur_parallel_line) == NULL)
-					dfa_analyse(*t);
-				/*******************************/
-				/*                             */
-				/*******************************/
-
-			closest_parallel_scope = stab->scopelevel;
-			xform_ompcon_body((*t)->u.omp);
-			xform_parallel(t, combined);     /* Now do the actual transformation */
-
-			if (enableAutoscope)
-				dfa_parreg_remove(cur_parallel_line);
-
-			closest_parallel_scope = savescope;
-			cur_parallel_line = savecpl;
-			cur_taskgroup_line = savectgl;
-			break;
-		}
-		case DCTARGET:
-		{
-			int savecpl   = cur_parallel_line;
-			int savectgl  = cur_taskgroup_line;
-			targstats_t *ts = NULL; /* Only for CARS */
-
-			if (empty_bodied_omp(t, "target"))
-				break;
-
-			cur_parallel_line = 0;  /* Reset */
-			cur_taskgroup_line = 0; /* Reset */
-			
-			/* Turn the check into a macro to avoid repeating it 3 times */
-			#define CHECKTARGET(TYPE) do {\
-			if (inTarget())\
-				exit_error(1, "(%s, line %d) openmp error:\n\t"\
-				           TYPE " within a target leads to undefined behavior\n",\
-				           (*t)->u.omp->directive->file->name,\
-				           (*t)->u.omp->directive->l);\
-			\
-			if (inDeclTarget)\
-				exit_error(1, "(%s, line %d) openmp error:\n\t"\
-				         TYPE " within a declare target leads to undefined behavior\n",\
-				           (*t)->u.omp->directive->file->name,\
-				           (*t)->u.omp->directive->l);\
-			} while(0)
-
-			CHECKTARGET("target");
-
-			/* We add the comment to mark that we are in a "target".
-			 * If outline is called while we transform the body it's code will
-			 * be added to the target code.
-			 */
-			targtree = verbit("");    /* Dummy */
-
-			if (analyzeKernels)         /* Before any transformations */
-				ts = cars_analyze_target((*t)->u.omp->body);  
-
-			xform_ompcon_body((*t)->u.omp);
-			xform_target(t, ts);
- 
-			cur_parallel_line = savecpl;
-			cur_taskgroup_line = savectgl;
-			break;
-		}
-		case DCTARGETDATA:
-		{
-			int bak;
-			
-			if (empty_bodied_omp(t, "target data"))
-				break;
-
-			CHECKTARGET("target data");
-
-			/* We store the scope level of the target data and use it later in
-			 * xform_ompcon_body -> declare_private_dataclause_vars to set
-			 * isindevenv
-			 */
-			bak = target_data_scope;  /* backup */
-			target_data_scope = stab->scopelevel;
-
-			xform_ompcon_body((*t)->u.omp);
-			xform_targetdata(t);
-
-			target_data_scope = bak;  /* restore */
-			break;
-		}
-		case DCTARGETUPD:
-		{
-			CHECKTARGET("target update");
-			xform_targetupdate(t);
-			break;
-		}
-		case DCTARGENTERDATA:
-			CHECKTARGET("target enter data");
-			xform_targetenterdata(t);
-			break;
-		case DCTARGEXITDATA:
-			CHECKTARGET("target exit data");
-			#undef CHECKTARGET
-			xform_targetexitdata(t);
-			break;
-		case DCDECLTARGET:
-		{
-			if (!(*t)->u.omp->directive->clauses)     /* Old (v4.0) style */
-			{ 
-				if (empty_bodied_omp(t, "declare target"))
-					break;
-				
-				inDeclTarget++;
-				ast_stmt_xform(&((*t)->u.omp->body));   /* First transform the body */
-				inDeclTarget--;
-			}
-			xform_declaretarget(t);
-			break;
-		}
-		case DCCANCEL:
-			xform_cancel(t);
-			break;
-		case DCCANCELLATIONPOINT:
-			xform_cancellationpoint(t);
-			break;
-		case DCTEAMS:
-			xform_teams(t);
-			break;
-		case DCTARGETTEAMS:
-			xform_targetteams(t);
-			break;
-		default:
-			fprintf(stderr, "WARNING: %s directive not implemented\n",
-			        ompdirnames[(*t)->u.omp->type]);
-			ast_ompcon_xform(&((*t)->u.omp));
-			break;
+		fprintf(stderr, "WARNING: %s directive not implemented\n",
+			ompdirnames[(*t)->u.omp->type]);
+		ast_ompcon_xform(&((*t)->u.omp));
 	}
+
+	if (empty_bodied_omp(t))
+		return;
+
+	if (is_target_related(type))
+		CHECKTARGET();
+	
+	/* If we are transforming for the host and we meet a #target region, then
+	 * transform all N copies of this region, where N = # of different 
+	 * code targets, according the the corresponding transformation rules.
+	 */
+	if (is_or_combines(type, DCTARGET) && xformingForHOST)
+	{
+		int ctn;
+		aststmt copy;
+
+		xformingTarget = &((*t)->u.omp);
+		xformingKernelID = codetargs_kernel_getid((*t)->u.omp);
+
+		/* First transform for the code targets */
+		for (ctn = __codetarg_num-1; ctn > 0; ctn--)
+		{
+			xformingFor = ctn;
+			copy = codetargs_kernel_getstmt((*t)->u.omp, ctn); 
+
+			assert(copy != NULL);
+			_omp_xform_with_ruleset(&copy, type);
+			/* IMO we never need to access the transformed node, but just in case.. */
+			codetargs_kernel_updatestmt((*t)->u.omp, ctn, copy);
+		}
+		
+		/* Transform host LAST, because it changes the construct node */
+		xformingFor = 0;
+		_omp_xform_with_ruleset(t, type);  /* host */
+		xformingTarget = NULL;
+		xformingKernelID = -1;
+	}
+	else /* Either transforming any other construct or a copy of a #target */
+		_omp_xform_with_ruleset(t, type);
 }
 
 
@@ -1447,19 +1156,63 @@ void ast_omp_xform(aststmt *t)
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 
+/**
+ * Here we produce code for the declared variables and add it to the outlined
+ * areas. This function is called just before *_ompi.c file is printed.
+ */
+static void _produce_decl_var_code()
+{
+	aststmt varinits = NULL, regstmts = NULL, structinit;
+	kernel_t *k;
+
+	decltarg_struct_code(&varinits, &regstmts, &structinit);
+	for (k = __kernels; k - __kernels < __kernels_num; k++)
+	{
+		ast_stmt_in_place_append(k->rep_struct, ast_copy(structdecl));
+		ast_stmt_in_place_append(k->rep_struct, ast_copy(structinit));
+		free(k->decl_struct->left);  /* Free the "0" & replace by identifier */
+		k->decl_struct->left = Identifier(declstructVar);
+	}
+	ast_free(structinit);
+	if (varinits)
+		bld_ortinits_add(varinits);
+	bld_ortinits_add(regstmts);
+}
+
+
 void ast_xform(aststmt *tree)
 {
 	if (__has_target && analyzeKernels)
 		cars_analyze_declared_funcs(*tree);   /* CARS analysis */
-	
 	decltarg_find_all_directives(*tree);    /* Get all #declare target ids */
-
+	
+	stack_init(ompdirs, &ompdirectives);
+	set_init(fbstmts, &funcbodycp);
 	ast_stmt_xform(tree);     /* Core */
+	
+	/* Add "ort_*_required" functions to constructor */
+	add_ort_required_funcs();
 
-	bld_outfuncs_xform();     /* Transform & add the new thread/task funcs */
-	bld_outfuncs_place();     /* Place them wisely */
-	sgl_fix_sglvars();        /* Adds something to the tail */
-	produce_decl_var_code();  /* Adds to globals and tail */
-	bld_ctors_build();        /* Autoinits */
-	bld_headtail_place(tree); /* Finish up the tree */
+#ifdef OMPI_REMOTE_OFFLOADING
+	if (__has_omp  && enableOpenMP)
+		bld_register_roff_snapshot();
+#endif
+
+#ifdef PORTABLE_BUILD
+	bld_register_moduledir();
+#endif
+
+	bld_add_requirements();
+
+	if (bundleKernels)
+		codetargs_kernels_add_bubins_autoinits();
+
+	bld_outfuncs_xform();        /* Transform & add the new thread/task funcs */
+	bld_outfuncs_place();        /* Place them wisely */
+	sgl_fix_sglvars();           /* Adds something to the tail */
+	if (declvars_exist())
+		_produce_decl_var_code();  /* Adds to globals and tail */
+	bld_ctors_build();           /* Autoinits */
+	bld_headtail_place(tree);    /* Finish up the tree */
+	stack_free(ompdirectives);
 }

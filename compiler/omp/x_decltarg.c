@@ -17,10 +17,13 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_decltarg.c */
+
+//#define DBGPRN_FORCE
+//#define DBGPRN_BLOCK
 
 #include <assert.h>
 #include <stdlib.h>
@@ -30,22 +33,15 @@
 #include "ast_print.h"
 #include "ast_vars.h"
 #include "ast_xform.h"
+#include "ast_assorted.h"
+#include "ast_types.h"
 #include "symtab.h"
 #include "ompi.h"
 #include "str.h"
 #include "x_decltarg.h"
 #include "x_target.h"
 #include "x_clauses.h"
-#include "x_types.h"
-
-//define DBG
-
-#ifdef DBG
-	#define DBGPRN(s) fprintf s;
-#else
-	#define DBGPRN(s) 
-#endif
-#undef DBG
+#include "codetargs.h"
 
 
 /* This is the struct with all #declare-target variables as fields.
@@ -251,7 +247,7 @@ void decltarg_find_all_directives(aststmt t)
 	switch (t->type)
 	{
 		case OMPSTMT:
-			if (t->u.omp->type != DCDECLTARGET)
+			if (t->u.omp->type != DCDECLARETARGET)
 				break;
 			if (t->u.omp->directive->clauses)  /* OpenMP v4.5 style */
 				decltarg45_clause_ids(t->u.omp->directive->clauses);
@@ -298,10 +294,10 @@ void decltarg_inject_newglobal(symbol s)
 {
 	setelem(vars) v;
 	
-	v = set_put(decltarg_ids, s);
+	v = set_put_unique(decltarg_ids, s);
 	v->value.clause = OCTO;
 	v->value.clsubt = OC_auto;
-	set_put(declare_variables, s);
+	set_put_unique(declare_variables, s);
 }
 
 
@@ -334,6 +330,16 @@ void decltarg_bind_id(stentry e)
 void xform_declaretarget(aststmt *t)
 {
 	aststmt v;
+
+	if (!(*t)->u.omp->directive->clauses)     /* Old (v4.0) style */
+	{ 
+		if (empty_bodied_omp(t))
+			return;
+		
+		inDeclTarget++;
+		ast_stmt_xform(&((*t)->u.omp->body));   /* First transform the body */
+		inDeclTarget--;
+	}
 	
 	if ((*t)->u.omp->directive->clauses)      /* Newer (v4.5) style */
 		v = ompdir_commented((*t)->u.omp->directive);
@@ -353,7 +359,7 @@ symbol declstructVar, declstructArg, declstructType;
  * This generates the struct and all related code for the #declare target
  * variables.
  * @param initvars   declaration statments of extra vars used as initializers
- * @param regstmts   statements registering the declated variables
+ * @param regstmts   statements registering the declared variables
  * @param structinit the allocation and initialization statements of the struct
  */
 void decltarg_struct_code(aststmt *initvars, aststmt *regstmts,
@@ -392,10 +398,10 @@ void decltarg_struct_code(aststmt *initvars, aststmt *regstmts,
 		}
 
 		/* Produce registration statements:
-		 * ort_decltarg_register(&<var>,sizeof(<var>),[&init_<var>|(void *)0],lnk);
+		 * _ort_decltarg_register(&<var>,sizeof(<var>),[&init_<var>|(void *)0],lnk);
 		 */
 		st = FuncCallStmt(
-		        IdentName("ort_decltarg_register"),
+		        "_ort_decltarg_register",
 		        Comma4(
 		          UOAddress(Identifier(e->key)),
 		          Sizeof(Identifier(e->key)),
@@ -406,7 +412,7 @@ void decltarg_struct_code(aststmt *initvars, aststmt *regstmts,
 		*regstmts = *regstmts ? BlockList(*regstmts, st) : st;
 
 		/* Create the fields for the struct used to pass declared variables values.
-		 * -- need care here and use xform_clone_declaration() (VVD)
+		 * -- need care here and use xform_clone_declaration_nosc() (VVD)
 		 */
 		dcl = StructfieldDecl(ast_spec_copy_nosc(orig->spec),
 		                      decl_topointer(xform_clone_declonly(orig)));
@@ -414,7 +420,7 @@ void decltarg_struct_code(aststmt *initvars, aststmt *regstmts,
 
 		/* Field initialization statements
 		 * _decl_data-><var> = (<type> *) 
-		 *      ort_decltarg_host2med_addr(&<var>, __ompi_devID); 
+		 *      _ort_decltarg_host2med_addr(&<var>, __ompi_devID); 
 		 */
 		dcl = decl_topointer(ast_decl_copy(orig->decl));
 		st = AssignStmt(
@@ -422,10 +428,10 @@ void decltarg_struct_code(aststmt *initvars, aststmt *regstmts,
 		        CastedExpr(
 		          Casttypename(
 		            ast_spec_copy_nosc(orig->spec),
-		            xt_concrete_to_abstract_declarator(dcl)
+		            ast_xt_concrete_to_abstract_declarator(dcl)
 		          ),
 		          FunctionCall(
-		            IdentName("ort_decltarg_host2med_addr"),
+		            IdentName("_ort_decltarg_host2med_addr"),
 		            CommaList(
 		              UOAddress(Identifier(orig->key)),
 		              IdentName("__ompi_devID")
@@ -447,7 +453,7 @@ void decltarg_struct_code(aststmt *initvars, aststmt *regstmts,
 	             );
 	
 	/* _decl_data = (struct __decl_struct *) 
-	 *     ort_devdata_alloc(sizeof(struct ___decl_struct), __ompi_devID);
+	 *     _ort_decldata_alloc(sizeof(struct ___decl_struct), __ompi_devID);
 	 */
 	st = AssignStmt(
 	        Identifier(declstructVar),
@@ -457,7 +463,7 @@ void decltarg_struct_code(aststmt *initvars, aststmt *regstmts,
 	            AbstractDeclarator(Pointer(), NULL)
 	          ),
 	          FunctionCall(
-	            IdentName("ort_devdata_alloc"),
+	            IdentName("_ort_decldata_alloc"),
 	            CommaList(
 	              Sizeoftype(
 	                Casttypename(
@@ -472,24 +478,22 @@ void decltarg_struct_code(aststmt *initvars, aststmt *regstmts,
 	*structinit = fieldinits ? BlockList(st, fieldinits) : st;
 }
 
-
-#define DEVSPECit(stmt,str) ast_declordef_addspec(stmt, Usertype(Symbol(str)))
-
-
 /**
  * Generates declarations for declare target variables (pointerized).
  */
-aststmt decltarg_kernel_globals()
+aststmt decltarg_kernel_globals(int id)
 {
 	setelem(vars) e;
 	aststmt       var, globalvars = NULL;
+	void (*globaladjust)(aststmt) = codetarg_get_adjuster(id, ADJ_GLOBALS); 
 	
 	globalvars = NULL;
 	for (e = declare_variables->first; e; e = e->next)
 	{
 		/* Copy the #declare variable declarations and turn them into pointers */
-		var = xform_clone_declaration(e->key, NULL, true, NULL);
-		DEVSPECit(var, DEVSPECQUAL);
+		var = xform_clone_declaration_nosc(e->key, NULL, xformingFor != CODETARGID(vulkan), NULL);
+		if (globaladjust != NULL) 
+			globaladjust(var);
 		globalvars = globalvars ? BlockList(globalvars, var) : var;
 	}
 	return (globalvars);
@@ -499,26 +503,36 @@ aststmt decltarg_kernel_globals()
 /**
  * Generates the binding struct-related code for declare target variables
  */
-aststmt decltarg_kernel_struct_code()
+aststmt decltarg_kernel_struct_code(void)
 {
 	setelem(vars) e;
 	astexpr       tmpexpr;
+	astdecl       ctn;
 	aststmt       inits = NULL, kstructinit, tmp;
-	
+	stentry       s;
+
 	for (e = declare_variables->first; e; e = e->next)
 	{
+		s = symtab_get(stab, e->key, IDNAME);
+		
 		/* Initialize the variable pointers:
-		 *  var = devpart_med2dev_addr(_decl_data->var, sizeof(*(_decl_data->var)))
+		 *  var = (<spec> *) _dev_med2dev_addr(_decl_data->var, sizeof(*(_decl_data->var)))
 		 */
 		tmpexpr = PtrField(Identifier(declstructVar), e->key);
+		ctn = Casttypename(
+			ast_spec_copy_nosc(s->spec),
+				ast_xt_concrete_to_abstract_declarator(
+					decl_topointer(ast_decl_copy(s->decl))
+				)
+			);
 		tmp = AssignStmt(Identifier(e->key),
-		        FunctionCall(
-		          IdentName("devpart_med2dev_addr"),
+		        CastedExpr(ctn, FunctionCall(
+		          IdentName("_dev_med2dev_addr"),
 		          CommaList(
 		            tmpexpr,
 		            Sizeof(DerefParen(ast_expr_copy(tmpexpr)))
 		          )
-		        )
+		        ))
 		      );
 		inits = inits ? BlockList(inits, tmp) : tmp;
 	}
@@ -545,33 +559,36 @@ aststmt decltarg_kernel_struct_code()
 /**
  * Generates binding statements for declare target variables in gpu kernels
  */
-aststmt decltarg_gpu_kernel_varinits()
+aststmt decltarg_gpu_kernel_varinits(void)
 {
 	setelem(vars) e;
 	aststmt       inits = NULL, tmp;
+	astdecl       ctn;
 	static char   argname[128];
-  stentry       orig;
-	
+	stentry       orig;
+	void (*decladjust)(astdecl) = codetarg_get_adjuster(xformingFor, ADJ_DECLARATION); 
 
 	for (e = declare_variables->first; e; e = e->next)
 	{
 		/* Initialize the variable pointers:
-		 *  var = devpart_med2dev_addr(argname, sizeof(*var));
+		 *  var = (<spec> *) _dev_med2dev_addr(argname, sizeof(*var));
 		 */
 		orig = symtab_get(stab, e->key, IDNAME);
 		sprintf(argname, "_dt_%s", e->key->name);
+		ctn = Casttypename(
+			ast_spec_copy_nosc(orig->spec),
+			ast_xt_concrete_to_abstract_declarator(
+				decl_topointer(ast_decl_copy(orig->decl))
+			)
+		);
+
+		if (decladjust) decladjust(ctn);
+
 		tmp = AssignStmt(Identifier(e->key),
 		        CastedExpr(
-		          Casttypename(
-		            Speclist_right(
-		              Usertype(Symbol(DEVSPEC)), ast_spec_copy_nosc(orig->spec)
-		            ),
-		            xt_concrete_to_abstract_declarator(
-		                                   decl_topointer(ast_decl_copy(orig->decl))
-		           )
-		          ),
+		          ctn,
 		          FunctionCall(
-		            IdentName("devpart_med2dev_addr"),
+		            IdentName("_dev_med2dev_addr"),
 		            CommaList(
 		              IdentName(argname),
 		              Sizeof(DerefParen(ast_expr_copy(Identifier(e->key))))
@@ -588,42 +605,68 @@ aststmt decltarg_gpu_kernel_varinits()
 /**
  * Turn declare target variables into arguments for the offloading
  */
-astexpr decltarg_offload_arguments()
+astexpr decltarg_offload_arguments_withsize(void)
 {
 	setelem(vars) e;
-	astexpr       args = NULL;
+	astexpr       args = NULL, ptrfield = NULL;
 
 	args = numConstant(set_size(declare_variables));
 	for (e = declare_variables->first; e; e = e->next)
-		args = CommaList(args, PtrField(Identifier(declstructVar), e->key));
+	{
+		ptrfield = PtrField(Identifier(declstructVar), e->key);
+		args = CommaList(args, ptrfield);
+	}
 	return args;
+}
+
+
+astexpr decltarg_offload_arguments(void)
+{
+	setelem(vars) e;
+	astexpr       args = NULL, ptrfield = NULL;
+
+	for (e = declare_variables->first; e; e = e->next)
+	{
+		ptrfield = PtrField(Identifier(declstructVar), e->key);
+		args = args ? CommaList(args, ptrfield) : ptrfield;
+	}
+	
+	return args;
+}
+
+
+astexpr decltarg_num_offload_arguments(void)
+{
+	astexpr num_args = NULL;
+
+	num_args = numConstant(set_size(declare_variables));
+	return num_args;
 }
 
 
 /**
  * Generates parameters of gpu kernel wrapper out of declare target variables
  */
-astdecl decltarg_gpu_kernel_parameters()
+astdecl decltarg_gpu_kernel_parameters(void)
 {
 	setelem(vars) e;
 	astdecl       params = NULL, tmp;
 	static char   argname[128];
-  stentry       orig;
+	stentry       orig;
+	void (*decladjust)(astdecl) = codetarg_get_adjuster(xformingFor, ADJ_DECLARATION); 
 	
 	for (e = declare_variables->first; e; e = e->next)
 	{
 		orig = symtab_get(stab, e->key, IDNAME);
 		sprintf(argname, "_dt_%s", e->key->name);
+		
 		tmp = ParamDecl(
-		        Speclist_right(
-		          Usertype(Symbol(DEVSPEC)),
-		          ast_spec_copy_nosc(orig->spec)
-		        ), 
+		        ast_spec_copy_nosc(orig->spec), 
 		        decl_topointer(
 		          decl_rename(ast_decl_copy(orig->decl), Symbol(argname))
 		        )
 		      );
-
+		if (decladjust) decladjust(tmp);
 		params = params ? DeclList(params, tmp) : tmp;
 	}
 	return params;

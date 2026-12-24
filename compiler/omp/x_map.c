@@ -17,10 +17,13 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_map.c -- mapping-related code */
+
+//#define DBGPRN_FORCE
+//#define DBGPRN_BLOCK
 
 #include "ast_copy.h"
 #include "x_map.h"
@@ -29,10 +32,9 @@
 #include "symtab.h"
 #include "ompi.h"
 #include "x_target.h"
+#include "ast_xform.h"
 
 //#define MAP_DBG
-
-#define FuncnameCall(name,params) FuncCallStmt(IdentName(name),params)
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
@@ -66,12 +68,10 @@ int map_var_get_info(setelem(vars) e, bool onlyexisting,
 
 	sym = symtab_get(stab, e->key, IDNAME);
 
-#ifdef MAP_DBG
-	fprintf(stderr, "  [%s]:\n\t%8s: clause = %d, isindevenv = %d (%s)\n", 
+	DBGPRN((stderr, "  [%s]:\n\t%8s: clause = %d, isindevenv = %d (%s)\n", 
 		__FUNCTION__,
 		sym->key->name, e->value.clause, sym->isindevenv,
-		(onlyexisting && !sym->isindevenv) ? "ignoring" : "ok");
-#endif
+		(onlyexisting && !sym->isindevenv) ? "ignoring" : "ok"));
 	
 	/* If onlyexisting is true we only create calls for variables that are
 	 * already in a device data environment (only for dev env vars).
@@ -88,11 +88,9 @@ int map_var_get_info(setelem(vars) e, bool onlyexisting,
 	 */
 	xl = (ompxli)( (e->value.clause != OCNOCLAUSE) ? e->value.ptr : sym->pval );
 
-#ifdef MAP_DBG
-	fprintf(stderr, "\t%8s: xl = %s, xl->xlitype = %s\n", 
+	DBGPRN((stderr, "\t%8s: xl = %s, xl->xlitype = %s\n", 
 		sym->key->name, xl ? "ok" : "null",
-		xl ? (xl->xlitype == OXLI_IDENT ? "ident" : "arrsec") : "-");
-#endif
+		xl ? (xl->xlitype == OXLI_IDENT ? "ident" : "arrsec") : "-"));
 	
 	/* If it is not in a device data environment, treat it as an OXLI_IDENT,
 	 * unless it was found on a clause (this occurs in target data).
@@ -106,7 +104,7 @@ int map_var_get_info(setelem(vars) e, bool onlyexisting,
 			*itemaddr = UOAddress(Identifier(e->key));
 		/* Pointers are treated as 0-length array sections */
 		if (nbytes)
-			*nbytes   = ptrarrsec ? numConstant(0) : Sizeof(Identifier(e->key));
+			*nbytes   = ptrarrsec ? ZeroExpr() : Sizeof(Identifier(e->key));
 		if (addrlb)
 			*addrlb   = ast_expr_copy(*itemaddr);
 	}
@@ -118,7 +116,8 @@ int map_var_get_info(setelem(vars) e, bool onlyexisting,
 	if (isptr)
 		*isptr = numConstant(ptrarrsec);
 	if (always)
-		*always = (e->value.clause != OCNOCLAUSE && e->value.clmod == OCM_always);
+		*always = (e->value.clause != OCNOCLAUSE && 
+		           intvec_contains(e->value.clmods, OCM_always));
 	
 	return 1;
 }
@@ -142,12 +141,10 @@ int unmap_var_get_info(setelem(vars) e, bool onlyexisting, astexpr *itemaddr,
 
 	sym = symtab_get(stab, e->key, IDNAME);
 
-#ifdef MAP_DBG
-	fprintf(stderr, "  [%s]:\n\t%8s: clause = %d, isindevenv = %d (%s)\n", 
+	DBGPRN((stderr, "  [%s]:\n\t%8s: clause = %d, isindevenv = %d (%s)\n", 
 		__FUNCTION__,
 		sym->key->name, e->value.clause, sym->isindevenv,
-		(onlyexisting && !sym->isindevenv) ? "ignoring" : "ok");
-#endif
+		(onlyexisting && !sym->isindevenv) ? "ignoring" : "ok"));
 	
 	/* If onlyexisting is true we only create calls for variables that are
 	 * already in a device data environment (only for dev env vars).
@@ -160,16 +157,17 @@ int unmap_var_get_info(setelem(vars) e, bool onlyexisting, astexpr *itemaddr,
 	if (itemaddr)
 		*itemaddr = UOAddress(Identifier(e->key));
 	if (always)
-		*always = (e->value.clause != OCNOCLAUSE && e->value.clmod == OCM_always);
+		*always = (e->value.clause != OCNOCLAUSE && 
+		           intvec_contains(e->value.clmods, OCM_always));
 	if (delete)
-		*delete = (e->value.clause != OCNOCLAUSE && e->value.clause == OC_delete);
+		*delete = (e->value.clause != OCNOCLAUSE && e->value.clsubt == OC_delete);
 	return 1;
 }
 
 
 /* Produces a statement to map a #target or a #target data variable.
  */
-aststmt xm_map_structured(setelem(vars) e, astexpr ignore, int how)
+aststmt xm_map_structured(setelem(vars) e, astexpr ignore, int how, int map_type)
 {
 	astexpr itemaddr, nbytes, addrlb, isptrarrsec;
 	int     always;
@@ -182,8 +180,8 @@ aststmt xm_map_structured(setelem(vars) e, astexpr ignore, int how)
 	/* Take care of forced update */
 	if (how != UPDATE_DISABLE && always)
 		how = UPDATE_FORCED;
-	return FuncnameCall("ort_map_tdvar", Comma5(itemaddr, nbytes, addrlb, 
-		                  isptrarrsec, numConstant(how)));
+	return Call_stmt("_ort_map_tdvar", Comma6(itemaddr, nbytes, addrlb, 
+		               isptrarrsec, numConstant(how), numConstant(map_type)));
 }
 
 
@@ -202,14 +200,14 @@ aststmt xm_map_unstructured(setelem(vars) e, astexpr devexpr, int how)
 	/* Take care of forced update */
 	if (how != UPDATE_DISABLE && always)
 		how = UPDATE_FORCED;
-	return FuncnameCall("ort_map_var_dev", Comma6(itemaddr, nbytes, addrlb, 
-		                  isptrarrsec,ast_expr_copy(devexpr), numConstant(how)));
+	return Call_stmt("_ort_map_var_dev", Comma6(itemaddr, nbytes, addrlb, 
+		               isptrarrsec,ast_expr_copy(devexpr), numConstant(how)));
 }
 
 
 /* Produces a statement to unmap a #target or a #target data variable.
  */
-aststmt xm_unmap_structured(setelem(vars) e, astexpr ignore, int how)
+aststmt xm_unmap_structured(setelem(vars) e, astexpr ignore, int how, int map_type)
 {
 	astexpr itemaddr;
 	bool    always;
@@ -220,7 +218,7 @@ aststmt xm_unmap_structured(setelem(vars) e, astexpr ignore, int how)
 	if (how != UPDATE_DISABLE && always)
 		how = UPDATE_FORCED;
 	return 
-		FuncnameCall("ort_unmap_tdvar", Comma2(itemaddr, numConstant(how)));
+		Call_stmt("_ort_unmap_tdvar", Comma2(itemaddr, numConstant(how)));
 }
 
 
@@ -237,8 +235,8 @@ aststmt xm_unmap_unstructured(setelem(vars) e, astexpr devexpr, int how)
 	if (how != UPDATE_DISABLE && always)
 		how = UPDATE_FORCED;
 	return 
-		FuncnameCall("ort_unmap_var_dev", 
-			Comma4(itemaddr,ast_expr_copy(devexpr),numConstant(how),numConstant(0)));
+		Call_stmt("_ort_unmap_var_dev", 
+			Comma4(itemaddr, ast_expr_copy(devexpr), numConstant(how), ZeroExpr()));
 }
 
 
@@ -255,7 +253,7 @@ aststmt xm_unmap_unstructured(setelem(vars) e, astexpr devexpr, int how)
  * @return          the number of handled variables.
  */
 int xm_mup_set(set(vars) s, aststmt *stmt, 
-               astexpr devexpr, muper_t func, int updatehow, char *comment)
+               astexpr devexpr, muper_t func, int updatehow, int map_type, char *comment)
 {
 	int           n = 0;
 	aststmt       st;
@@ -263,11 +261,11 @@ int xm_mup_set(set(vars) s, aststmt *stmt,
 
 #ifdef MAP_DBG
 	if (s->first)
-		fprintf(stderr, "  %s items:\n", comment);
+		DBGPRN((stderr, "  %s items:\n", comment));
 #endif
 	for (e = s->first; e; e = e->next)
 	{
-		st = (*func)(e, devexpr, updatehow);
+		st = (*func)(e, devexpr, updatehow, map_type);
 		if (st == NULL)
 			continue;
 		if (n == 0)   /* Comment */
@@ -306,7 +304,8 @@ bool map_xlitem_get_info(setelem(xlitems) e,
 		*isptr = numConstant( decl_ispointer(sym->decl) );
 	}
 	if (always)
-		*always = (e->value.clause != OCNOCLAUSE && e->value.clmod == OCM_always);
+		*always = (e->value.clause != OCNOCLAUSE && 
+		           intvec_contains(e->value.clmods, OCM_always));
 	xc_xlitem_copy_info(e->value.xl, itemaddr, nbytes, addrlb);
 	return true;
 }
@@ -326,8 +325,8 @@ aststmt xm_map_xlitem(setelem(xlitems) e, astexpr devexpr, int how)
 	/* Take care of forced update */
 	if (how != UPDATE_DISABLE && always)
 		how = UPDATE_FORCED;
-	return FuncnameCall("ort_map_var_dev", Comma6(itemaddr, nbytes, addrlb, 
-		                  isptr,ast_expr_copy(devexpr), numConstant(how)));
+	return Call_stmt("_ort_map_var_dev", Comma6(itemaddr, nbytes, addrlb, 
+		               isptr,ast_expr_copy(devexpr), numConstant(how)));
 }
 
 
@@ -360,9 +359,9 @@ aststmt xm_unmap_xlitem(setelem(xlitems) e, astexpr devexpr, int how)
 			exit_error(1, "[xm_unmap_xlitem]: unexpected way\n");
 	}
 	return 
-		FuncnameCall("ort_unmap_var_dev", 
-		             Comma4(itemaddr, ast_expr_copy(devexpr), 
-		                    numConstant(update), numConstant(delete)));
+		Call_stmt("_ort_unmap_var_dev", 
+		          Comma4(itemaddr, ast_expr_copy(devexpr), 
+		                 numConstant(update), numConstant(delete)));
 }
 
 
@@ -387,7 +386,7 @@ int xm_mup_xliset(set(xlitems) s, aststmt *stmt,
 
 #ifdef MAP_DBG
 	if (s->first)
-		fprintf(stderr, "  %s items:\n", comment);
+		DBGPRN((stderr, "  %s items:\n", comment));
 #endif
 	for (e = s->first; e; e = e->next)
 	{
@@ -441,7 +440,8 @@ void xm_linkvars_mappings(astexpr devexpr, ompcon con, set(vars) implicit,
 		{
 			upd = (e->value.clsubt == OC_alloc || e->value.clsubt == OC_from) ?
 			        UPDATE_DISABLE : 
-			        ((e->value.clsubt == OCM_always) ? UPDATE_FORCED : UPDATE_NORMAL);
+			        (intvec_contains(e->value.clmods, OCM_always) ? 
+			          UPDATE_FORCED : UPDATE_NORMAL);
 			if ((s = xm_map_unstructured(e, devexpr, upd)) != NULL)
 			{
 				if (*maps == NULL)
@@ -450,7 +450,8 @@ void xm_linkvars_mappings(astexpr devexpr, ompcon con, set(vars) implicit,
 			}
 			upd = (e->value.clsubt == OC_alloc || e->value.clsubt == OC_to) ?
 			        UPDATE_DISABLE : 
-			        ((e->value.clsubt == OCM_always) ? UPDATE_FORCED : UPDATE_NORMAL);
+			        (intvec_contains(e->value.clmods, OCM_always) ? 
+			          UPDATE_FORCED : UPDATE_NORMAL);
 			if ((s = xm_unmap_unstructured(e, devexpr, upd)) != NULL)
 			{
 				if (*unmaps == NULL)
@@ -478,36 +479,36 @@ int xm_usedvars_mappings(set(vars) *usedvars, aststmt *maps, aststmt *unmaps)
 	/* private and firstprivate: not mapped */
 	/* alloc */
 	nvars += xm_mup_set(usedvars[DCT_MAPALLOC], maps, NULL, 
-	                 xm_map_structured, UPDATE_DISABLE, "/* map alloc */");
+	                 xm_map_structured, UPDATE_DISABLE, MAP_TYPE_ALLOC, "/* map alloc */");
 	xm_mup_set(usedvars[DCT_MAPALLOC], unmaps, NULL, 
-	          xm_unmap_structured, UPDATE_DISABLE, "/* unmap alloc */");
+	          xm_unmap_structured, UPDATE_DISABLE, MAP_TYPE_ALLOC, "/* unmap alloc */");
 	/* to */
 	nvars += xm_mup_set(usedvars[DCT_MAPTO], maps, NULL, 
-	                 xm_map_structured, UPDATE_NORMAL, "/* map to */");
+	                 xm_map_structured, UPDATE_NORMAL, MAP_TYPE_TO, "/* map to */");
 	xm_mup_set(usedvars[DCT_MAPTO], unmaps, NULL, 
-	          xm_unmap_structured, UPDATE_DISABLE, "/* unmap to */");
+	          xm_unmap_structured, UPDATE_DISABLE, MAP_TYPE_TO, "/* unmap to */");
 	/* from */
 	nvars += xm_mup_set(usedvars[DCT_MAPFROM], maps, NULL, 
-	                 xm_map_structured, UPDATE_DISABLE, "/* map from */");
+	                 xm_map_structured, UPDATE_DISABLE, MAP_TYPE_FROM, "/* map from */");
 	xm_mup_set(usedvars[DCT_MAPFROM], unmaps, NULL, 
-	          xm_unmap_structured, UPDATE_NORMAL, "/* unmap from */");
+	          xm_unmap_structured, UPDATE_NORMAL, MAP_TYPE_FROM, "/* unmap from */");
 	/* tofrom */
 	nvars += xm_mup_set(usedvars[DCT_MAPTOFROM], maps, NULL, 
-	                 xm_map_structured, UPDATE_NORMAL, "/* map tofrom */");
+	                 xm_map_structured, UPDATE_NORMAL, MAP_TYPE_TOFROM, "/* map tofrom */");
 	xm_mup_set(usedvars[DCT_MAPTOFROM], unmaps, NULL, 
-	          xm_unmap_structured, UPDATE_NORMAL, "/* unmap tofrom */");
+	          xm_unmap_structured, UPDATE_NORMAL, MAP_TYPE_TOFROM, "/* unmap tofrom */");
 	/* zero-length arrsec */
 	nvars += xm_mup_set(usedvars[DCT_ZLAS], maps, NULL, 
-	                 xm_map_structured, UPDATE_NORMAL, "/* map zlas */");
+	                 xm_map_structured, UPDATE_NORMAL, MAP_TYPE_ZLAS, "/* map zlas */");
 	xm_mup_set(usedvars[DCT_ZLAS], unmaps, NULL, 
-	          xm_unmap_structured, UPDATE_NORMAL, "/* unmap zlas */");
+	          xm_unmap_structured, UPDATE_NORMAL, MAP_TYPE_ZLAS, "/* unmap zlas */");
 	/* Variables used in a "target" that have not been explicitly defined and
 	   ARE (VVD) in a device data environment */
 	nvars += xm_mup_set(usedvars[DCT_DDENV], maps, NULL, 
-	                 xm_map_structured, UPDATE_NORMAL, 
+	                 xm_map_structured, UPDATE_NORMAL, MAP_TYPE_DDENV_TOFROM,
 	                 "/* map undefined (ddenv/tofrom) */");
 	xm_mup_set(usedvars[DCT_DDENV], unmaps, NULL, 
-	          xm_unmap_structured, UPDATE_NORMAL, 
+	          xm_unmap_structured, UPDATE_NORMAL, MAP_TYPE_DDENV_TOFROM,
 	          "/* unmap undefined (ddenv/tofrom) */");
 	return (nvars);
 }

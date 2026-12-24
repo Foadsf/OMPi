@@ -1,0 +1,167 @@
+/*
+  OMPi OpenMP Compiler
+  == Copyright since 2001 the OMPi Team
+  == Dept. of Computer Science & Engineering, University of Ioannina
+
+  This file is part of OMPi.
+
+  OMPi is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  OMPi is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with OMPi; if not, write to the Free Software
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+*/
+
+/* devpart.comp
+ * This is the device-side part of the module.
+ * It is to be appended to a compute shader as-is.
+ */
+
+/* Do not delete the following comment */
+/* <libdevpart.comp> */
+#extension GL_EXT_debug_printf : enable
+
+layout(constant_id = 0) const uint local_size_x = 1;
+layout(constant_id = 1) const uint local_size_y = 1;
+layout(constant_id = 2) const uint local_size_z = 1;
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+layout(push_constant) uniform push_constants {
+	int device_id;
+	int thread_limit;
+} vkinfo;
+
+#define CASTINT(x) int(x)
+#define CASTFLOAT(x) float(x)
+
+/* OMP functions */
+int omp_get_device_num(void)
+{
+	return vkinfo.device_id;
+}
+
+
+int omp_get_thread_limit(void)
+{
+	return vkinfo.thread_limit;
+}
+
+
+int omp_get_thread_num(void) 
+{
+	return int(gl_LocalInvocationIndex);
+}
+
+
+int omp_get_num_threads(void)
+{
+	return int(gl_WorkGroupSize.x * gl_WorkGroupSize.y * gl_WorkGroupSize.z);
+}
+
+
+void omp_set_num_threads(int num_threads)
+{
+	return;
+}
+
+
+int omp_is_initial_device(void)
+{
+	return 0;
+}
+
+
+int omp_get_num_teams(void) 
+{
+	return int(gl_NumWorkGroups.x * gl_NumWorkGroups.y * gl_NumWorkGroups.z);
+}
+
+
+int omp_get_team_num(void)
+{
+	return int(gl_WorkGroupID.x 
+		+ gl_WorkGroupID.y * gl_NumWorkGroups.x 
+		+ gl_WorkGroupID.z * gl_NumWorkGroups.x * gl_NumWorkGroups.y);
+}
+
+
+int omp_get_dynamic(void)
+{
+	return 0;
+}
+
+
+int omp_get_nested(void)
+{
+	return 0;
+}
+
+
+int omp_in_final(void)
+{
+	return 0;
+}
+
+
+int omp_in_parallel(void)
+{
+	return int(omp_get_num_threads() > 1);
+}
+
+
+double omp_get_wtime(void)
+{
+	return 0.0;
+}
+
+
+double omp_get_wtick(void)
+{
+	return 0.0;
+}
+
+
+/* ORT functions */
+#define _ort_execute_serial(func, shvars) func(shvars)
+#define _ort_execute_parallel(func, shvars, num_threads, iscombined, procbind_type) func(shvars)
+
+int _ort_barrier_me(int ignoreReason) 
+{
+	barrier();
+	return 0;
+}
+
+
+int _ort_mysingle(int nowait)
+{
+	if (omp_get_thread_num() == 0)
+		return 1;
+	return 0;
+}
+
+
+void _ort_leaving_single(void) 
+{
+	barrier();
+}
+
+
+void _ort_taskwait(int waitall) 
+{
+	barrier();
+	return;
+}
+
+
+void _ort_fence(void) 
+{
+	memoryBarrierBuffer();
+}

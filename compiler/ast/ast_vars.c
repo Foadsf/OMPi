@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_vars.c -- declarations and analyses of variables in the AST.
@@ -68,6 +68,7 @@
 #include <assert.h>
 #include "ast.h"
 #include "symtab.h"
+#include "codetargs.h"
 #include "ast_vars.h"
 #include "ast_copy.h"
 #include "ast_xform.h"
@@ -77,6 +78,7 @@
 #include "set.h"
 #include "x_target.h"
 #include "x_decltarg.h"
+#include "x_shglob.h"
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
@@ -126,7 +128,7 @@ void ast_declare_decllist_vars(astspec s, astdecl d)
 		e->idecl     = ini;
 		e->isarray   = (kind == DARRAY);
 		e->isthrpriv = false;
-		
+
 		/* Check globals for #declare target */
 		if (e->scopelevel == 0 && e->space != TYPENAME)
 			if (decltarg_id_isknown(t))
@@ -155,7 +157,7 @@ void ast_declare_varlist_vars(astdecl d, ompclt_e type, ompclsubt_e subtype)
 		           d->file->name, d->l, d->u.id->name);
 
 	e = symtab_put(stab, d->u.id, IDNAME);  /* Declare new local var */
-	e->decl      = orig->decl;                       /* Keep all infos */
+	e->decl      = orig->decl;                     /* Keep all infos */
 	e->idecl     = orig->idecl;
 	e->spec      = orig->spec;
 	e->isarray   = orig->isarray;
@@ -189,8 +191,9 @@ void ast_declare_xlist_vars(ompclause t)
 								"Threadprivate variable \"%s\" cannot appear in map clause\n",
 								xl->file->name, xl->l, xl->id->name);
 
-		/* Ignore all declare-target vars */
-		if (t->type == OCMAP && orig->isindevenv == due2DECLTARG)
+		/* Ignore all declare-target and injected global vars */
+		if (t->type == OCMAP && 
+		     (orig->isindevenv == due2DECLTARG || orig->isindevenv == due2INJNOMAP))
 				continue;
 
 		e = symtab_put(stab, xl->id, IDNAME);   /* Declare new local var */
@@ -199,11 +202,35 @@ void ast_declare_xlist_vars(ompclause t)
 		e->spec      = orig->spec;
 		e->isarray   = orig->isarray;
 		e->isthrpriv = orig->isthrpriv;
+		e->ismapred  = 0;
 
 		e->ival      = t->type; /* Mark */
 		e->vval      = t->subtype;
-		e->mval      = t->modifier;
+		
+		if (t->type == OCREDUCTION)
+		{
+			e->isred = orig->isred = 1;
+			/** Note:
+			 * We store the reduction operator here because
+			 * when a variable appears in a reduction clause and then
+			 * in a map clause, the latter clause will override the former,
+			 * thus the operator will be lost. 
+			 */
+			orig->redop = t->subtype;
+			if (orig->ismap && orig->cl && (orig->cl->parent == t->parent))
+				e->ismapred = orig->ismapred = 1;
+		}
+		else if (t->type == OCMAP)
+		{
+			e->ismap = orig->ismap = 1;
+			if (orig->isred && orig->cl && (orig->cl->parent == t->parent))
+				e->ismapred = orig->ismapred = 1;
+		}
+
+		if (orig->ismapred)
+			e->redop = orig->redop;
 		e->pval      = xl;                      /* Use pval to remember! */
+		e->cl        = t;
 
 		/* Check if this is due to a target data directive and mark */
 		if (t->type == OCMAP &&  e->scopelevel == target_data_scope + 1)
@@ -277,9 +304,27 @@ static void vars_compound(aststmt t, void *ignore, int vistime)
 }
 
 
+/* Must have this to start/end scopes if init part is a declaration */
+static void vars_for(aststmt t, void *ignore, int vistime)
+{
+	if (vistime == PREVISIT)
+		if (t->u.iteration.init != NULL)
+			if (t->u.iteration.init->type != EXPRESSION)  /* Declaration */
+			{
+				scope_start(stab);
+				ast_declare_decllist_vars((t->u.iteration.init)->u.declaration.spec, 
+				                          (t->u.iteration.init)->u.declaration.decl);
+			}
+	if (vistime == POSTVISIT)
+		if (t->u.iteration.init != NULL)
+			if (t->u.iteration.init->type != EXPRESSION)
+				scope_end(stab);
+}
+
+
 static void vars_declaration(aststmt t, void *ignore, int vistime)
 {
-	if (vistime == POSTVISIT) /* MIDVISIT */
+	if (vistime == POSTVISIT)     /* MIDVISIT */
 		if (t->u.declaration.decl)
 			ast_declare_decllist_vars(t->u.declaration.spec, t->u.declaration.decl);
 }
@@ -320,10 +365,13 @@ static void vars_ompclvars(ompclause t, void *ignore, int vistime)
 				ast_declare_varlist_vars(t->u.varlist, t->type, t->subtype);
 				break;
 			case OCREDUCTION:
+			case OCINREDUCTION:
 			case OCMAP:
 				ast_declare_xlist_vars(t);
 				break;
-		};
+			default:
+				break;
+		}
 }
 
 
@@ -351,6 +399,7 @@ void ast_stmt_vars(aststmt t, void (*idh)(astexpr))
 	{
 		travopts_init_noop(vartrops = (travopts_t *) smalloc(sizeof(travopts_t)));
 		vartrops->stmtc.compound_c = vars_compound;
+		vartrops->stmtc.for_c = vars_for;
 		vartrops->stmtc.declaration_c = vars_declaration;
 		vartrops->stmtc.funcdef_c = vars_funcdef;
 		vartrops->exprc.ident_c = vars_ident;
@@ -417,7 +466,11 @@ SET_TYPE_IMPLEMENT(vars)
 /* A set used in functions analyzing extended list items (array sections) */
 SET_TYPE_IMPLEMENT(xlitems)
 
-/* Used by analyze_pointerize_vars and analyze_used_vars*/
+void _varselemfree(setelem(vars) e)       { intvec_free(e->value.clmods); }
+void _xlitemselemfree(setelem(xlitems) e) { intvec_free(e->value.clmods); }
+
+/* Used by analyze_pointerize_vars and 
+analyze_used_vars */
 static int thislevel;
 
 
@@ -451,7 +504,7 @@ void idh_sgl_makeptr(astexpr t)
 {
 	stentry e = symtab_get(stab, t->u.sym, IDNAME);
 
-	if (e && issgl(e) && !isextern(e))
+	if (e && issgl(e) && (!isextern(e) || sgl_is_procextern(e->key)))
 	{
 		astexpr sub = Parenthesis(Deref(Identifier(t->u.sym)));
 		*t = *sub;
@@ -549,23 +602,28 @@ void idh_makedeclptr(astexpr t, bool dofuncs)
 		return;
 	}
 
-	/* Ignore non global variables */
-	if (e->scopelevel != 0)
+	/* Ignore non global variables & injected (non-mapped) globals */
+	if (e->scopelevel != 0 || e->isindevenv == due2INJNOMAP)
 		return;
 
-	/* Make sure all global variables where declared */
+	/* Make sure all non-injected global variables where declared */
 	if (!e->isindevenv)
+	{
+		if (codetargs_kernel_get_global(xformingKernelID, xformingFor, t->u.sym))
+			return;  /* leave it alone */
 		exit_error(1, "(%s, line %d) openmp error:\n\t"
-		           "Global variable \"%s\" needs to be declared in a \"declare "
-		           "target\" directive.\n",
-		           t->file->name, t->l, t->u.sym->name);
+		           "Global variable \"%s\" should be declared in a\n\t\"declare "
+		           "target\" directive (%s code target).\n",
+		           t->file->name, t->l, t->u.sym->name, codetarg_name(xformingFor));
+	}
 
 	//TODO test
 	if (e->isindevenv == due2TARGDATA)  /* should not come from a target data! */
 		exit_error(1, "analyze_pointerize_declared_vars %s:%d\n",__FILE__,__LINE__);
 
 	//TODO: Do we need to change e->decl ???
-	*t = *Parenthesis(Deref(Identifier(t->u.sym)));
+	if (xformingFor != CODETARGID(vulkan))
+		*t = *Parenthesis(Deref(Identifier(t->u.sym)));
 }
 
 
@@ -582,10 +640,9 @@ void idh_makedeclptr_funcsnot(astexpr t)
 	idh_makedeclptr(t, false);
 }
 
-
 /**
  * Turns globals into pointers making sure they appeared in declare target.
- * This is called from produce_target_files() when transforming kernels and 
+ * This is called from xkn_generate_kernel_files() when transforming kernels and 
  * the functions that where #declare'd. Also declares/binds function symbols.
  * Thus, it is called AFTER all other transformations have completed.
  *
@@ -599,7 +656,7 @@ void analyze_pointerize_decltarg_varsfuncs(aststmt t)
 
 /**
  * Turns globals into pointers making sure they appeared in declare target.
- * This is called from produce_target_files() when transforming kernels and 
+ * This is called from xkn_generate_kernel_files() when transforming kernels and 
  * the functions that where #declare'd.
  * Thus, it is called AFTER all other transformations have completed.
  *
@@ -609,7 +666,6 @@ void analyze_pointerize_decltarg_varsonly(aststmt t)
 {
 	ast_stmt_vars(t, idh_makedeclptr_funcsnot);
 }
-
 
 static set(vars) usedvars[DCT_SIZE]; /* Analysis-produced set */
 
@@ -625,10 +681,18 @@ vartype_t OC2DCT(stentry e)
 		case OCFIRSTPRIVATE:
 			return DCT_BYVALUE;
 		case OCREDUCTION:
+		case OCINREDUCTION:
 			return DCT_REDUCTION;
 		case OCMAP:
-			if (e->isindevenv == due2DECLTARG)
-				return DCT_IGNORE;     /* Ignore all declare-target variables */
+			if (e->isindevenv == due2DECLTARG || e->isindevenv == due2INJNOMAP)
+				return DCT_IGNORE;     /* Ignore all declare-target/injectd variables */
+			/* 
+			* We need to migrate all variables that appear both in a
+			* map and a reduction clause. 
+			*/
+			if (e->ismapred)
+				return DCT_REDUCTION;
+
 			switch (e->vval)
 			{
 				case OC_alloc:
@@ -651,7 +715,8 @@ vartype_t OC2DCT(stentry e)
 			return DCT_UNSPECIFIED;
 		default:
 			exit_error(1, "ast_vars.c:idh_usevar:Clause type of \"%s\" is %s[%d]\n",
-			           e->key->name, clausenames[e->ival], e->ival);
+			           e->key->name, ompclauseinfo[e->ival].name, e->ival);
+			return DCT_UNSPECIFIED;
 	}
 }
 
@@ -661,7 +726,6 @@ void idh_usevar(astexpr t)
 {
 	stentry       e = symtab_get(stab, t->u.sym, IDNAME);
 	setelem(vars) s;
-
 	if (!e)
 		return;
 	/* Check if the variable was in a clause. +1 is for the scope that we open in
@@ -679,13 +743,16 @@ void idh_usevar(astexpr t)
 				 * We treat auto variables as unspecified and mark that they are auto.
 				 */
 				break;
-			case OCREDUCTION: 
-				s->value.ptr    = e->pval;  /* remember the xlitem node */
-				s->value.clsubt = e->vval;  /* vval holds the reduction type */
-				break;
+			case OCREDUCTION:
+			case OCINREDUCTION:
 			case OCMAP:
 				s->value.ptr    = e->pval;  /* remember the xlitem node */
-				s->value.clmod  = e->mval;  /* remember the modifier */ 
+				s->value.clmods = intvec_copy(e->cl->modifs);
+				s->value.clsubt = e->vval;  /* vval holds the reduction type */
+				s->value.ismap = e->ismap;
+				s->value.ismapred = e->ismapred;
+				break;
+			default:
 				break;
 		}
 	}
@@ -701,7 +768,7 @@ void idh_usevar(astexpr t)
 			s->value.ptr    = e->pval;
 			s->value.clause = OCNOCLAUSE;
 			s->value.clsubt = OC_DontCare;
-			s->value.clmod  = OCM_none;
+			s->value.clmods = NULL;
 		}
 }
 

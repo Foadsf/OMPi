@@ -1,0 +1,66 @@
+# MakeKernel.cuda is the Makefile "recipe" used to compile OpenMP 
+# kernels for the devices handled by module cuda.
+#
+# This Makefile is used as-is by ompicc, after first substituting any
+# @@OMPI_XXX@@ entries. Some of the available variables (see 
+# $rootdir/compiler/ompicc.c for a complete list):
+#
+# @@OMPI_MODULE@@  - the name of the module
+# @@OMPI_LIBDIR@@  - the installation directory of OMPi libraries; 
+#                    @@OMPI_LIBDIR@@/default is the directory where the main
+#                    runtime library is stored
+#                    @@OMPI_LIBDIR@@/devices/@@OMPI_MODULE@@ is the directory
+#                    where the module is stored
+# @@OMPI_OUTPUT@@  - the name of the executable file of the whole application
+# @@OMPI_CC@@      - the system compiler
+# @@OMPI_CFLAGS@@  - the compiler flags OMPi will use
+# @@OMPI_LDFLAGS@@ - the linker flags OMPi will use
+#
+# The makefile is responsible for discovering all produced kernels (*_d??-cuda.cu).
+
+# Where OMPi installed the module files
+LIBPATH = @@OMPI_LIBDIR@@/devices/@@OMPI_MODULE@@
+
+# The name of the module
+MODULE    = @@OMPI_MODULE@@
+
+# The name of the main executable
+RUNEXE    = @@OMPI_OUTPUT@@
+
+# OMPi installation directory
+OMPI_INSTALL_DIR = @@OMPI_INSTALL_DIR@@
+
+# Filename without extension
+EXEFILENAME = $(basename $(RUNEXE))
+
+CUDA_OUTPUT_EXT = @@CUDA_OUTPUT_EXT@@
+
+# cuda compile and link flags
+cuCFLAGS	= 
+cuLDFLAGS	= 
+
+# Stuff
+KERNEL_ID   = @@OMPI_KERNELID@@
+KERNEL_FILE = @@OMPI_KERNELFILE@@
+KERNEL_SRC  = $(patsubst %.c, %, $(KERNEL_FILE))_d$(KERNEL_ID)-cuda.cu
+KERNEL_BIN  = $(patsubst %.cu, %.$(CUDA_OUTPUT_EXT), $(KERNEL_SRC))
+
+# Compile the kernel files
+all: $(KERNEL_BIN)
+
+%.$(CUDA_OUTPUT_EXT): %.cu
+	@bash ${LIBPATH}/cuda-compile.sh ${OMPI_INSTALL_DIR} ${LIBPATH} $< --${CUDA_OUTPUT_EXT} --output=$@ --compiler-flags="${cuCFLAGS}" --linker-flags="${cuLDFLAGS}"
+
+clean-src:
+	@rm -rf $(KERNEL_SRC)
+
+clean-bins: 
+	@rm -rf $(KERNEL_BIN)
+
+clean:
+	@rm -rf $(KERNEL_SRC) $(KERNEL_BIN)
+
+# Force make to keep intemediate .$(CUDA_OUTPUT_EXT) files, so that we can remove them
+# explicitly silently.
+.PRECIOUS: %.$(CUDA_OUTPUT_EXT)
+

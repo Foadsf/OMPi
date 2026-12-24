@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* symtab.c -- the symbol table machinery */
@@ -27,6 +27,7 @@
 #include <string.h>
 #include <assert.h>
 #include "symtab.h"
+#include "assorted.h"
 
 #define ALLSTSIZE 2459  /* Prime */
 
@@ -44,19 +45,6 @@ void show_tuning_results()
 	 */
 }
 #endif
-
-void *smalloc(int size)
-{
-	void *m;
-
-	if ((m = (void *) malloc(size)) == NULL)
-	{
-		fprintf(stderr, "[smalloc]: memory allocation failed\n");
-		exit(1);
-	}
-	return (m);
-}
-
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
  *                                                               *
@@ -201,8 +189,12 @@ stentry Stentry(symbol s, namespace sp, stentry bnext, stentry top)
 	e->key        = s;
 	e->vval       = 0;
 	e->ival       = 0;
-	e->mval       = 0;
 	e->pval       = NULL;
+	e->redop      = 0;
+	e->ismapred   = 0;
+	e->isred      = 0;
+	e->ismap      = 0;
+	e->cl         = NULL;
 	e->spec       = NULL;
 	e->decl       = NULL;
 	e->idecl      = NULL;

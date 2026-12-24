@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ox_xform.c */
@@ -55,6 +55,7 @@
 #include "ast_print.h"
 #include "ast_xform.h"
 #include "x_clauses.h"
+#include "x_shglob.h"
 #include "str.h"
 
 /* argument type encoding = type | sizer | gamut
@@ -124,7 +125,7 @@ extern void     info_function_params(astdecl d, tfparam *p);
 extern void     types_function_params(astdecl d, tfparam *p);
 extern void     ox_xform_task(aststmt *t);
 extern void     ox_validate_clauses(enum oxdircontype dirtype, oxclause t);
-extern oxclause ox_has_clause(oxclause t, enum oxclausetype type);
+extern oxclause ox_has_clause(oxclause t, oxclt_e type);
 
 /* New name for CALL_BY_VAL arguments */
 static char infarg_str[128];
@@ -254,7 +255,7 @@ taskfunc Taskfunction(oxcon c)
 				        "the size of task function parameter `%s' is assumed to be 1.\n",
 				        c->directive->file->name, c->directive->l, p->pid->name);
 				p->size = SIZE_CLAUSEXPR;
-				p->size_expr = numConstant(1);
+				p->size_expr = OneExpr();
 			}
 			if (p->size == SIZE_SCALAR && p->intent != OX_OCIN)
 				exit_error(1, "(%s, line %d) OMPi-X error:\n\t"
@@ -438,7 +439,6 @@ void ox_xform_taskdef(aststmt *t)
 		             origfunc, 
 		             oxdir_commented((*t)->u.ox->directive), 
 		             (*t)->u.ox->body);
-	(*t)->parent = new;
 	new->parent = (*t)->parent;
 	free(*t);
 	*t = new;
@@ -472,7 +472,7 @@ void ox_xform_taskschedule(aststmt *t)
 	if (scope) scopetype = scope->u.value;
 
 	f =  FuncCallStmt(
-	       IdentName("torc_taskschedule"),
+	       "torc_taskschedule",
 	       Comma4(
 	         numConstant(scopetype == OX_SCOPE_NODES ? 0 :
 	                     scopetype == OX_SCOPE_WLOCAL ? 1 :
@@ -487,7 +487,7 @@ void ox_xform_taskschedule(aststmt *t)
 	v = oxdir_commented((*t)->u.ox->directive);
 	ast_free(*t);
 	*t = BlockList(v, f);
-	ast_stmt_parent(parent, *t);
+	(*t)->parent = parent;
 }
 
 
@@ -506,9 +506,77 @@ void ox_xform_tasksync(aststmt *t)
 	v = oxdir_commented((*t)->u.ox->directive);
 	ast_free(*t);
 	*t = BlockList(v, Call0_stmt("torc_tasksync"));
-	ast_stmt_parent(parent, *t);
+	(*t)->parent = parent;
 }
 
+
+static
+void markprocext_varlist(astdecl d)
+{
+	if (d == NULL) return;
+	if (d->type == DLIST)
+	{
+		markprocext_varlist(d->u.next);
+		d = d->decl;
+	}
+	if (d->type != DIDENT)
+		exit_error(1, "[markprocext_varlist]: !!BUG!! not a DIDENT ?!\n");
+	sgl_add_procextern(d->u.id);
+}
+
+
+static
+void ox_xform_procext(aststmt *t)
+{
+	aststmt parent = (*t)->parent, v;
+
+	v = oxdir_commented((*t)->u.ox->directive);
+	if (processmode)
+		markprocext_varlist((*t)->u.ox->directive->varlist);
+	ast_free(*t);
+	*t = v;
+	(*t)->parent = parent;
+}
+
+#ifdef OMPI_OMP_EXT
+aststmt xform_tag_clause(astexpr tagexpr){
+	aststmt f;
+
+	if (tagexpr->type == COMMALIST)
+		f = FuncCallStmt(
+		      "_ort_push_tag", 
+		      Comma3(tagexpr->left, Constant("1"), tagexpr->right)
+		    );
+	else 
+		f =  FuncCallStmt(
+	        "_ort_push_tag",
+	         Comma3(tagexpr, Constant("0"), Constant("0"))
+	       );
+
+	f = Block3(f, Call0_stmt("_ort_read_tag_sched"), 
+				Call0_stmt("_ort_read_tag_num_threads")
+			);
+
+	return f;
+}
+
+static 
+void ox_xform_tag(aststmt *t){
+	aststmt parent = (*t)->parent, f, v, b;
+	oxclause tag;
+
+	tag = ox_has_clause((*t)->u.ox->directive->clauses, OX_OCTAG);
+	oxcon_xform(&((*t)->u.ox));
+	
+	f = xform_tag_clause(tag->u.expr);
+
+	v = oxdir_commented((*t)->u.ox->directive);
+	b = Block4(v,f, (*t)->u.ox->body, Call0_stmt("_ort_pop_tag"));
+	free(*t);
+	*t = b;
+	(*t)->parent = parent;
+}
+#endif
 
 void ast_ompix_xform(aststmt *t)
 {
@@ -526,6 +594,14 @@ void ast_ompix_xform(aststmt *t)
 		case OX_DCTASKSCHEDULE:
 			ox_xform_taskschedule(t);
 			break;
+		case OX_DCPROCEXT:
+			ox_xform_procext(t);
+			break;
+#ifdef OMPI_OMP_EXT
+		case OX_DCTAG:
+			ox_xform_tag(t);
+			break;
+#endif
 		default:
 			oxcon_xform(&((*t)->u.ox));
 			break;
@@ -598,6 +674,8 @@ void checkNstore_dcclause_vars(oxclause t)
 		case OX_OCREDUCE:
 			if (t->u.varlist)
 				checkNstore_varlist_vars(t->u.varlist, t->type, t->operator);
+			break;
+		default:
 			break;
 	}
 }
@@ -893,7 +971,7 @@ astexpr callargs_tree(astexpr *ca, taskfunc tf)
 	if (tf->np == 0) return (NULL);
 
 	if (tf->p[0].size == 1)           /* the first triplet */
-		e = numConstant(1);
+		e = OneExpr();
 	else
 	{
 		if (tf->p[0].size == SIZE_DYNAMIC)
@@ -910,7 +988,7 @@ astexpr callargs_tree(astexpr *ca, taskfunc tf)
 	for (i = 1; i < tf->np; i++)     /* .. and the rest */
 	{
 		if (tf->p[i].size == 1)
-			e = numConstant(1);
+			e = OneExpr();
 		else
 		{
 			if (tf->p[i].size == SIZE_DYNAMIC)
@@ -1031,9 +1109,9 @@ aststmt ox_func2task_call(astexpr *fc, taskfunc tf, bool detached, int tied,
 		};
 
 
-	flag_expr = (spec_flag) ? numConstant(spec_flag) : numConstant(0);
+	flag_expr = (spec_flag) ? numConstant(spec_flag) : ZeroExpr();
 	if (atall)
-		flag_expr = numConstant(1);
+		flag_expr = OneExpr();
     
 	*fc = FunctionCall(
 	        IdentName("torc_create_ox"),
@@ -1053,7 +1131,7 @@ aststmt ox_func2task_call(astexpr *fc, taskfunc tf, bool detached, int tied,
 	              NullExpr()                            /* 7 (NULL callback) */
 	            )
 	          ),
-	          tf->np == 0 ? numConstant(0) :            /* 8 (0 args) */
+	          tf->np == 0 ? ZeroExpr() :            /* 8 (0 args) */
 	                        CommaList(
 	                          numConstant(tf->np),      /* 8 (# args) */
 	                          callargs_tree(ca, tf))    /* 9..., the args */
@@ -1068,7 +1146,7 @@ aststmt ox_func2task_call(astexpr *fc, taskfunc tf, bool detached, int tied,
 
 
 /* This also checks if the clause is unique */
-oxclause ox_has_clause(oxclause t, enum oxclausetype type)
+oxclause ox_has_clause(oxclause t, oxclt_e type)
 {
 	oxclause e = NULL;
 
@@ -1207,14 +1285,13 @@ void ox_xform_task(aststmt *t)
 	                    (*t)->u.ox->directive->clauses);
 
     
-	if      (ox_has_clause((*t)->u.ox->directive->clauses, OX_OCLOCAL))
+	if (ox_has_clause((*t)->u.ox->directive->clauses, OX_OCLOCAL))
 		spec_flag = 3;
-    else if (ox_has_clause((*t)->u.ox->directive->clauses, OX_OCREMOTE))
+	else if (ox_has_clause((*t)->u.ox->directive->clauses, OX_OCREMOTE))
 		spec_flag = 4;
 
 	if (ox_has_clause((*t)->u.ox->directive->clauses, OX_OCHINTS)){
 		hintexpr = ox_hint((*t)->u.ox->directive);
-
 		spec_flag |= process_hint_list(hintexpr);
 	}
 
@@ -1225,7 +1302,7 @@ void ox_xform_task(aststmt *t)
 		ox_has_clause((*t)->u.ox->directive->clauses, OX_OCUNTIED) ? 0 : -1,
 		ox_has_clause((*t)->u.ox->directive->clauses, OX_OCATALL) ? true : false,
 		ox_atnode((*t)->u.ox->directive), ox_atworker((*t)->u.ox->directive),
-		spec_flag);
+		          spec_flag);
 
 	new = (tempdecls) ?
 	         Compound(BlockList(tempdecls, (*t)->u.ox->body)) : (*t)->u.ox->body;
@@ -1237,12 +1314,11 @@ void ox_xform_task(aststmt *t)
 	new->parent = (*t)->parent;   /* parantize correctly */
 	free(*t);
 	*t = new;
-	
 }
 
 
 /* For debugging only */
-#if 1
+#if 0
 #include "ast_show.h"
 static
 void showtaskfunc(taskfunc tf)

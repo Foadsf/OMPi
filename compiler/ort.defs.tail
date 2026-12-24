@@ -1,3 +1,3 @@
-"void *__ompi_defs__;";
+"static void *__ompi_defs__;\n";
 
 #endif

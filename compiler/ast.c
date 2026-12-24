@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* AST - the Abstract Syntax Tree */
@@ -37,10 +37,11 @@
 #include "ast_copy.h"
 #include "ast_show.h"
 #include "ompi.h"
-#include "dfa.h"
+#include "autoscope.h"
 #include "set.h"
 #include "ast_free.h"
-
+#include "assorted.h"
+#include "ast_xform.h"
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
  *                                                               *
@@ -49,9 +50,9 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 
-char *UOP_symbols[11] =
+char *UOP_symbols[12] =
 {
-	"&", "*", "-", "~", "!", "sizeof", "sizeof", "++", "--", "(", "\0"
+	"&", "*", "-", "~", "!", "sizeof", "sizeof", "_Alignof", "++", "--", "(", "\0"
 },
 *BOP_symbols[19] =
 {
@@ -84,12 +85,19 @@ astexpr Identifier(symbol s)
 	return (n);
 }
 
-astexpr Constant(char *s)
+astexpr Constant(char *format, ...)
 {
+	static char str[1024];
 	astexpr n = Astexpr(CONSTVAL, NULL, NULL);
-	n->u.str = s;
-	return (n);
+	va_list ap;
+
+	va_start(ap, format);
+	vsnprintf(str, 1023, format, ap);
+	va_end(ap);
+	n->u.str = strdup(str);
+	return n;
 }
+
 
 astexpr numConstant(int n)
 {
@@ -156,6 +164,14 @@ astexpr Sizeoftype(astdecl d)
 }
 
 
+astexpr Alignoftype(astdecl d)
+{
+	astexpr n = UnaryOperator(UOP_alignoftype, NULL);
+	n->u.dtype = d;
+	return (n);
+}
+
+
 astexpr TypeTrick(astdecl d)
 {
 	astexpr n = UnaryOperator(UOP_typetrick, NULL);
@@ -191,7 +207,7 @@ char *SPEC_symbols[28] =
 	"char", "short", "int", "long", "float", "double", "signed",
 	"unsigned", "_Bool", "_Complex", "_Imaginary", "struct",
 	"union", "enum", "const", "restrict", "volatile", "inline",
-	"*", "specslistL", "speclistR"
+	"*", "speclistR", "speclistL"
 };
 
 
@@ -244,10 +260,38 @@ astspec Enumdecl(symbol sym, astspec body, astspec attr)
 }
 
 
+/* For GCC-like attributes */
 astspec AttrSpec(char *s)
 {
 	astspec d = Specifier(ATTRSPEC, 0, NULL, NULL);
 	d->u.txt = s;
+	return (d);
+}
+
+
+/* Used for function declarations that need to specify a different name for 
+ * the assembler (see GGC docs "Controlling Names Used in Assembler Code
+ */
+astspec AsmNameSpec(char *s)
+{
+	astspec d = Specifier(ASMNAMESPEC, 0, NULL, NULL);
+	d->u.txt = s;
+	return (d);
+}
+
+
+astspec TypeofExpr(astexpr e)
+{
+	astspec d = Specifier(TYPEOFEXPR, 0, NULL, NULL);
+	d->u.expr = e;
+	return (d);
+}
+
+
+astspec TypeofType(astdecl e)
+{
+	astspec d = Specifier(TYPEOFTYPE, 0, NULL, NULL);
+	d->u.decl = e;
 	return (d);
 }
 
@@ -259,15 +303,16 @@ astspec AttrSpec(char *s)
 
 astdecl Decl(enum decltype type, int subtype, astdecl decl, astspec spec)
 {
-	astdecl d  = smalloc(sizeof(struct astdecl_));
-	d->type    = type;
-	d->subtype = subtype;
-	d->decl    = decl;
-	d->spec    = spec;
-	d->u.next  = NULL;
-	d->l       = sc_original_line();
-	d->c       = sc_column();
-	d->file    = Symbol(sc_original_file());
+	astdecl d   = smalloc(sizeof(struct astdecl_));
+	d->type     = type;
+	d->subtype  = subtype;
+	d->decl     = decl;
+	d->spec     = spec;
+	d->postspec = NULL;
+	d->u.next   = NULL;
+	d->l        = sc_original_line();
+	d->c        = sc_column();
+	d->file     = Symbol(sc_original_file());
 	return (d);
 }
 
@@ -364,7 +409,7 @@ int decl_ispointer(astdecl d)
 	{
 		if (d->spec != NULL  &&
 		    (d->decl == NULL || (d->decl->type == DIDENT &&
-		                         speclist_getspec(d->spec, SPEC, SPEC_star) != NULL)))
+		                       speclist_getspec(d->spec, SPEC, SPEC_star) != NULL)))
 			return (1);
 	}
 	if (d->type == DIDENT)
@@ -533,7 +578,8 @@ void decl_ptr2arr(astdecl d, astexpr size)
  */
 void decl_arr2ptr(astdecl d)
 {
-	if (!d);
+	if (!d)
+		return;
 	switch (d->type)
 	{
 		case DECLARATOR:
@@ -554,6 +600,8 @@ void decl_arr2ptr(astdecl d)
 				free(t);
 			}
 			break;
+		default:
+			break;
 	}
 }
 
@@ -561,7 +609,6 @@ void decl_arr2ptr(astdecl d)
 /* Find the number of top-level elements in an initializer (DINIT) */
 int decl_initializer_cardinality(astdecl decl)
 {
-	int     count;
 	astexpr expr = decl->u.expr;
 	
 	if (decl->type != DINIT)    /* No initializer */
@@ -582,6 +629,7 @@ int decl_initializer_cardinality(astdecl decl)
 aststmt Statement(enum stmttype type, int subtype, aststmt body)
 {
 	aststmt s  = smalloc(sizeof(struct aststmt_));
+	if (body) body->parent = s;
 	s->type    = type;
 	s->subtype = subtype;
 	s->body    = body;
@@ -613,6 +661,8 @@ aststmt Iterationstatement(int subtype,
                            aststmt init, astexpr cond, astexpr incr, aststmt body)
 {
 	aststmt n = Statement(ITERATION, subtype, body);
+	if (body) body->parent = n; 
+	if (init) init->parent = n;
 	n->u.iteration.init = init;   /* Maybe declaration or expression */
 	n->u.iteration.cond = cond;
 	n->u.iteration.incr = incr;
@@ -624,6 +674,8 @@ aststmt Selectionstatement(int subtype,
                            astexpr cond, aststmt body, aststmt elsebody)
 {
 	aststmt n = Statement(SELECTION, subtype, body);
+	if (body) body->parent = n;
+	if (elsebody) elsebody->parent = n;
 	n->u.selection.cond = cond;
 	n->u.selection.elsebody = elsebody;
 	return (n);
@@ -633,6 +685,7 @@ aststmt Selectionstatement(int subtype,
 aststmt LabeledStatement(int subtype, symbol l, astexpr e, aststmt st)
 {
 	aststmt s = Statement(LABELED, subtype, st);
+	if (st) st->parent = s;
 	if (subtype == SLABEL)
 		s->u.label = l;
 	else
@@ -661,6 +714,8 @@ aststmt Declaration(astspec spec, astdecl decl)
 aststmt BlockList(aststmt l, aststmt st)
 {
 	aststmt s = Statement(STATEMENTLIST, 0, st);
+	if (st) st->parent = s;
+	if (l) l->parent = s;
 	s->u.next = l;
 	return (s);
 }
@@ -669,6 +724,8 @@ aststmt BlockList(aststmt l, aststmt st)
 aststmt FuncDef(astspec spec, astdecl decl, aststmt dlist, aststmt body)
 {
 	aststmt s = Statement(FUNCDEF, 0, body);
+	if (body) body->parent = s;
+	if (dlist) dlist->parent = s;
 	s->u.declaration.spec  = spec;
 	s->u.declaration.decl  = decl;
 	s->u.declaration.dlist = dlist;
@@ -676,7 +733,7 @@ aststmt FuncDef(astspec spec, astdecl decl, aststmt dlist, aststmt body)
 	/***************** Agelos ***************************************/
 	/* We store the funcdef node for interprocedural data flow analysis purposes.
 	* **************************************************************/
-	dfa_userfunc_add(decl->decl->decl->u.id, ast_stmt_copy(body));
+	autoscope_userfunc_add(decl->decl->decl->u.id, ast_stmt_copy(body));
 
 	return (s);
 }
@@ -685,6 +742,7 @@ aststmt FuncDef(astspec spec, astdecl decl, aststmt dlist, aststmt body)
 aststmt OmpStmt(ompcon omp)
 {
 	aststmt s = Statement(OMPSTMT, 0, NULL);
+	if (omp) { omp->parent = s; if (omp->body) omp->body->parent = s; }
 	s->u.omp = omp;
 	return (s);
 }
@@ -693,6 +751,7 @@ aststmt OmpStmt(ompcon omp)
 aststmt OmpixStmt(oxcon ox)
 {
 	aststmt s = Statement(OX_STMT, 0, NULL);
+	if (ox) ox->parent = s;
 	s->u.ox = ox;
 	return (s);
 }
@@ -762,44 +821,28 @@ aststmt AsmStmt(int subtype, astspec qual, char *tpl,
  *                                                               *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
-
-char *clausenames[] = { NULL, "nowait", "if", "num_threads", "ordered",
-                        "schedule", "copyin", "private", "copyprivate",
-                        "firstprivate", "lastprivate", "shared",
-                        "default", "reduction", "<list>",
-                        "first/lastprivate",
-                        "untied", "collapse",  /* OpenMP 3.0 */
-                        "final", "mergeable",  /* OpenMP 3.1 */
-                        /* OpenMP 4.0 */
-                        "proc_bind", "map", "device", "to", "from", "parallel",
-                        "sections", "for", "taskgroup", "depend", 
-                        "num_teams", "thread_limit",
-                        /* OpenMP 4.5 */
-                        "hint", "priority", "is_device_ptr", "use_device_ptr",
-                        "threads", "link", "defaultmap(tofrom:scalar)",
-                        "ordered",
-                        /* Aggelos */
-                        "auto"
-                      };
 char *clausesubs[] =  { "static", "dynamic", "guided", "runtime",
                         "shared", "none", "+", "*", "-", "&", "|",
                         "^", "&&", "||", "affinity", "auto",
-                        "min", "max",          /* OpenMP 3.1 */
+                        /* OpenMP 3.1 */
+                        "min", "max",
                         /* OpenMP 4.0 */
-                        "master", "close", "spread",
+                        /* Deprecated @ 5.1 "master", */ 
+                        "close", "spread",
                         "alloc", "to", "from", "tofrom",
                         "in", "out", "inout",
                         /* OpenMP 4.5 */
                         "source", "sink", "release", "delete",
-                        /* OpenMP 4.5 modifiers */
-                        "always",
-			/* OpenMP 5.1 */
-			"primary"
+                        /* OpenMP 5.0 */
+                        /* OpenMP 5.1 */
+                        "primary", "seq_cst", "acq_rel", "relaxed", "acquire",
+                        "compilation", "execution", "fatal", "warning",
+                        NULL
                       };
 char *clausemods[]  = { NULL, "always", "monotonic", "nonmonotonic", "simd",
-                        "parallel", "task", "target", "target data",
-                        "target enter data", "target exit data", 
-                        "target update", "cancel"
+                        "task", "default", "inscan", "directive-name", 
+                        "reduction-id", "map-type",
+                        NULL
                       };
 char *ompdirnames[] = { NULL, "parallel", "for", "sections", "section",
                         "single", "parallel for", "parallel sections",
@@ -808,11 +851,28 @@ char *ompdirnames[] = { NULL, "parallel", "for", "sections", "section",
                         "task", "taskwait",     /* OpenMP 3.0 */
                         "taskyield",            /* OpenMP 3.1 */
                         /* OpenMP 4.0 */
+                        "simd", "distribute", "distribute simd",
+                        "distribute parallel for", "for simd",
+                        "parallel for simd", "distribute parallel for simd",
                         "target", "target data", "target update",
                         "declare target", "cancel", "cancellation point",
                         "taskgroup", "teams", "target teams",
+                        "teams distribute", "teams distribute simd",
+                        "target teams distribute", 
+                        "target teams distribute simd",
+                        "teams distribute parallel for", 
+                        "target teams distribute parallel for",
+                        "teams distribute parallel for simd", 
+                        "target teams distribute parallel for simd",
                         /* OpenMP 4.5 */
-                        "target enter data", "target exit data"
+                        "target enter data", "target exit data",
+                        "target parallel", "target parallel for", 
+                        /* OpenMP 5.0 */
+                        "requires",
+                        /* OpenMP 5.1 */
+                        "masked", "error",
+                        /* new-directive.sh:dirnames */
+                        NULL
                       };
 
 
@@ -837,18 +897,19 @@ omparrdim OmpArrDim(astexpr lb, astexpr len)
 	d->lb       = lb;
 	d->len      = len;
 	d->next     = NULL;
+
+	return d;
 }
 
 
 ompclause
-OmpClause(ompclt_e type, ompclsubt_e subtype, ompclmod_e mod, astexpr expr,
-          astdecl varlist)
+OmpClause(ompclt_e type, ompclsubt_e subtype, astexpr expr, astdecl varlist)
 {
 	ompclause c    = smalloc(sizeof(struct ompclause_));
 	c->parent      = NULL;
 	c->type        = type;
 	c->subtype     = subtype;
-	c->modifier    = mod;
+	c->modifs      = NULL;
 	if (varlist == NULL)
 		c->u.expr    = expr;
 	else
@@ -861,26 +922,60 @@ OmpClause(ompclt_e type, ompclsubt_e subtype, ompclmod_e mod, astexpr expr,
 
 
 ompclause 
-OmpXlistClause(ompclt_e type, ompclsubt_e subtype, ompclmod_e mod, ompxli xlist)
+MessageClause(char *msg)
 {
-	ompclause c = OmpClause(type, subtype, mod, NULL, NULL);
-	c->u.xlist  = xlist;
+	ompclause c = OmpClause(OCMESSAGE, 0, NULL, NULL);
+	c->s = Symbol(msg);     /* Save string as a symbol */
+	return c;
+}
+
+
+/* This is a clause that begins with ext_ */
+ompclause
+OmpExtClause(symbol s)
+{
+	ompclause c = OmpClause(OCEXT, OC_DontCare, NULL, NULL);
+	c->s = s;
+	return (c);
+}
+
+
+/* New clause type (5.1) bearing double expressions */
+ompclause
+OmpX2Clause(ompclt_e type, ompclsubt_e subtype, astexpr expr1,
+            astexpr expr2)
+{
+	ompclause c = OmpClause(type, subtype, NULL, NULL);
+	c->u.x2.expr1  = expr1;
+	c->u.x2.expr2  = expr2;
+	return (c);
+}
+
+
+ompclause 
+OmpXlistClause(ompclt_e type, ompclsubt_e subtype, ompxli xlist)
+{
+	ompclause c = OmpClause(type, subtype, NULL, NULL);
+	c->u.xlist = xlist;
 	return (c);
 }
 
 
 ompclause OmpClauseList(ompclause next, ompclause elem)
 {
-	ompclause c    = OmpClause(OCLIST, 0, OCM_none, NULL, NULL);
+	ompclause c    = OmpClause(OCLIST, 0, NULL, NULL);
 	c->u.list.elem = elem;
 	c->u.list.next = next;
 	return (c);
 }
 
 
-ompdir OmpDirective(enum dircontype type, ompclause cla)
+
+ompdir OmpDirective(ompdirt_e type, ompclause cla)
 {
-	ompdir d     = smalloc(sizeof(struct ompdir_));
+	ompdir d = smalloc(sizeof(struct ompdir_));
+	if (cla)     /* parentize all clauses */
+		ast_ompclause_parent(d, cla); 
 	d->parent    = NULL;
 	d->type      = type;
 	d->clauses   = cla;
@@ -900,9 +995,9 @@ ompdir OmpCriticalDirective(symbol r, ompclause cla)
 }
 
 
-ompdir OmpFlushDirective(astdecl a)
+ompdir OmpFlushDirective(astdecl a, ompclause cla)
 {
-	ompdir d = OmpDirective(DCFLUSH, NULL);
+	ompdir d = OmpDirective(DCFLUSH, cla);
 	d->u.varlist = a;
 	return (d);
 }
@@ -916,17 +1011,163 @@ ompdir OmpThreadprivateDirective(astdecl a)
 }
 
 
-ompcon OmpConstruct(enum dircontype type, ompdir dir, aststmt body)
+ompcon OmpConstruct(ompdirt_e type, ompdir dir, aststmt body)
 {
-	ompcon c     = smalloc(sizeof(struct ompcon_));
+	ompcon c = smalloc(sizeof(struct ompcon_));
+	if (dir) dir->parent = c; 
 	c->parent    = NULL;
 	c->type      = type;
 	c->directive = dir;
 	c->body      = body;
-	c->l         = sc_original_line();
-	c->c         = sc_column();
-	c->file      = Symbol(sc_original_file());
+	c->l         = dir ? dir->l : sc_original_line();
+	c->c         = dir ? dir->c : sc_column();
+	c->file      = dir ? dir->file : Symbol(sc_original_file());
 	return (c);
+}
+
+
+ompclauseinfo_t ompclauseinfo[OCLASTCLAUSE+1];
+#define OMPCLAUSE(id, name, props, compvior, mods, noargs) \
+         ompclauseinfo[id] = (ompclauseinfo_t) { name, props, compvior, mods, noargs }
+#define MODIFS_DEFAULT _modifiers(0)
+
+/* All clause modifiers *except* the directive-name one */
+static intvec_t _modifiers(int n, ...) 
+{
+	va_list args;
+	int i;
+	intvec_t mod = intvec_new(n+1);
+	
+	mod[0] = OCM_directivename; /* all clauses accept this modifier */
+	va_start(args, n);
+	for (i = 0; i < n; i++)
+		mod[i] = va_arg(args, int);
+	va_end(args);
+	return mod;
+}
+
+
+/**
+ * Adds a modifier (as long as it is not OCM_none) and returns the clause itself
+ */
+ompclause add_modifier(ompclause c, ompclmod_e mod)
+{
+	if (mod == OCM_none) return c;
+	if (!intvec_contains(c->modifs, mod))
+		c->modifs = intvec_append(c->modifs, 1, mod);
+	return c;
+}
+
+
+/**
+ * Returns the directive-name modifier (if any) of the clause
+ * @param c the clause
+ * @return the directive, it c contains a directive name modifier, or DCNONE.
+ */
+ompdirt_e get_dirname_modifier(ompclause c)
+{
+	int i;
+	if (c && c->modifs)
+		for (i =  intvec_len(c->modifs)-1; i >= 0; i--)
+			if (IsDirnameModifier(c->modifs[i]))
+				return UnpackModifier(c->modifs[i]);
+	return DCNONE;
+}
+
+
+void ast_initomp()
+{
+	OMPCLAUSE(OCNOWAIT, "nowait", CMSP_UNIQUE, APPLY_OUTER, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCIF, "if", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCNUMTHREADS, "num_threads", CMSP_UNIQUE, APPLY_ALL, 
+	          MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCORDERED, "ordered", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCSCHEDULE, "schedule", CMSP_UNIQUE, APPLY_ALL, 
+	          _modifiers(3, OCM_monotonic, OCM_nonmonotonic, OCM_simd), false);
+	OMPCLAUSE(OCCOPYIN, "copyin", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCPRIVATE, "private",  CMSP_DEFAULT, APPLY_INNER, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCCOPYPRIVATE, "copyprivate", CMSP_DEFAULT, APPLY_ALL, 
+	          MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCFIRSTPRIVATE, "firstprivate", CMSP_DEFAULT, APPLY_ALL, 
+	          MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCLASTPRIVATE, "lastprivate", CMSP_DEFAULT, APPLY_ALL, 
+	          MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCSHARED,"shared", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCDEFAULT, "default", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCREDUCTION, "reduction", CMSP_DEFAULT, APPLY_ALL, 
+	          _modifiers(3, OCM_default, OCM_inscan, OCM_task), false);
+	OMPCLAUSE(OCLIST, "<list>", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCFIRSTLASTPRIVATE, "first/lastprivate", CMSP_DEFAULT, 
+	          APPLY_ALL, MODIFS_DEFAULT, false);
+
+	/* OpenMP 3.0 */
+	OMPCLAUSE(OCUNTIED, "untied", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCCOLLAPSE, "collapse", CMSP_UNIQUE, APPLY_ONCE, MODIFS_DEFAULT, false);
+ 
+	/* OpenMP 3.1 */
+	OMPCLAUSE(OCFINAL, "final", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCMERGEABLE, "mergeable", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCREAD, "read", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCWRITE, "write", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCUPDATE, "update", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCCAPTURE, "capture", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCSEQCST, "seq_cst", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+ 
+	/* OpenMP 4.0 */
+	OMPCLAUSE(OCPROCBIND, "proc_bind", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCMAP, "map", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCDEVICE, "device", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCTO, "to", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCFROM, "from", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCPARALLEL, "parallel", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCSECTIONS, "sections", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCFOR,"for", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCTASKGROUP, "taskgroup", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCDEPEND, "depend", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCNUMTEAMS, "num_teams", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCTHREADLIMIT, "thread_limit", CMSP_UNIQUE, APPLY_ALL, 
+	          MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCDISTSCHEDULE, "dist_schedule", CMSP_UNIQUE, APPLY_ALL, 
+	          MODIFS_DEFAULT, false);
+ 
+	/* OpenMP 4.5 */
+	OMPCLAUSE(OCHINT, "hint", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCPRIORITY, "priority", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCISDEVPTR, "is_device_ptr", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCUSEDEVPTR, "use_device_ptr", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCTHREADS, "threads", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCLINK,"link", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCDEFAULTMAP,"defaultmap(tofrom:scalar)", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCORDEREDNUM, "ordered", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+ 
+	/* OpenMP 5.0 */
+	OMPCLAUSE(OCINREDUCTION, "in_reduction", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCTASKREDUCTION, "task_reduction", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCREVERSEOFFLOAD, "reverse_offload", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCUNIFIEDADDRESS, "unified_address", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCUNIFIEDSHAREDMEMORY, "unified_shared_memory", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCATOMICDEFAULTMEMORDER,"atomic_default_mem_order", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCDYNAMICALLOCATORS, "dynamic_allocators", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCEXT, "ext_", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCACQREL, "acq_rel", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCACQUIRE, "acquire", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCRELEASE, "release", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCRELAXED, "relaxed", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+ 
+	/* OpenMP 5.1 */
+	OMPCLAUSE(OCFILTER, "filter", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCCOMPARE, "compare", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCWEAK, "weak", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, true);
+	OMPCLAUSE(OCFAIL, "fail", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCAT, "at", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCSEVERITY, "severity", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCMESSAGE, "message", CMSP_UNIQUE, APPLY_ALL, MODIFS_DEFAULT, false);
+ 
+	/* OMPi extensions */
+	OMPCLAUSE(OCAUTO, "auto", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	OMPCLAUSE(OCTAG, "tag", CMSP_DEFAULT, APPLY_ALL, MODIFS_DEFAULT, false);
+	
+	/* new-clause.sh:clausenames */
 }
 
 
@@ -937,16 +1178,18 @@ ompcon OmpConstruct(enum dircontype type, ompdir dir, aststmt body)
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 
-char *oxclausenames[19] = { NULL, "IN", "OUT", "INOUT", "<list>", "reduction",
+char *oxclausenames[20] = { NULL, "IN", "OUT", "INOUT", "<list>", "reduction",
                             "atnode", "atnode(*)", "detached", "tied",
                             "untied", "stride", "start", "scope",
                             "atworker", "if", "atnode(here)", "atnode(remote)",
-                            "hints"
+                            "hints", "tag"
                           };
-char *oxdirnames[5] = { NULL, "taskdef", "task", "tasksync", "taskschedule" };
+char *oxdirnames[7] = { NULL, "taskdef", "task", "tasksync", "taskschedule",
+                        "procshared", "tag"
+                      };
 
 
-oxclause OmpixClause(enum oxclausetype type, astdecl varlist, astexpr expr)
+oxclause OmpixClause(oxclt_e type, astdecl varlist, astexpr expr)
 {
 	oxclause c     = smalloc(sizeof(struct oxclause_));
 	c->parent      = NULL;
@@ -989,10 +1232,13 @@ oxclause OmpixScopeClause(int scope)
 
 oxdir OmpixDirective(enum oxdircontype type, oxclause cla)
 {
-	oxdir d    = smalloc(sizeof(struct oxdir_));
+	oxdir d = smalloc(sizeof(struct oxdir_));
+	if (cla)  /* parentize all clauses */
+		ast_oxclause_parent(d, cla);
 	d->parent  = NULL;
 	d->type    = type;
 	d->clauses = cla;
+	d->varlist = NULL;
 	d->l       = sc_original_line() - 1; /* Cause of the \n at the end */
 	d->c       = sc_column();
 	d->file    = Symbol(sc_original_file());
@@ -1002,7 +1248,8 @@ oxdir OmpixDirective(enum oxdircontype type, oxclause cla)
 
 oxcon OmpixConstruct(enum oxdircontype type, oxdir dir, aststmt body)
 {
-	oxcon c      = smalloc(sizeof(struct oxcon_));
+	oxcon c = smalloc(sizeof(struct oxcon_));
+	if (dir) dir->parent = c;
 	c->parent    = NULL;
 	c->type      = type;
 	c->directive = dir;
@@ -1022,7 +1269,6 @@ oxcon OmpixTaskdef(oxdir dir, aststmt body, aststmt callbackblock)
 	return (c);
 }
 
-
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
  *                                                               *
  *     UTILITY FUNCTIONS                                         *
@@ -1041,10 +1287,12 @@ oxcon OmpixTaskdef(oxdir dir, aststmt body, aststmt callbackblock)
 
 void ast_ompclause_parent(ompdir parent, ompclause t)
 {
+	if (!t) return;
 	if (t->type == OCLIST)
 	{
 		if (t->u.list.next != NULL)
 			ast_ompclause_parent(parent, t->u.list.next);
+		t->parent = parent;
 		assert((t = t->u.list.elem) != NULL);
 	}
 	t->parent = parent;
@@ -1053,23 +1301,26 @@ void ast_ompclause_parent(ompdir parent, ompclause t)
 
 void ast_ompdir_parent(ompcon parent, ompdir t)
 {
-	t->parent = parent;
+	if (!t) return;
 	if (t->clauses)
 		ast_ompclause_parent(t, t->clauses);
+	t->parent = parent;
 }
 
 
 void ast_ompcon_parent(aststmt parent, ompcon t)
 {
-	t->parent = parent;
+	if (!t) return;
 	ast_ompdir_parent(t, t->directive);
 	if (t->body)     /* barrier & flush don't have a body */
 		ast_stmt_parent(parent, t->body);
+	t->parent = parent;
 }
 
 
 void ast_oxclause_parent(oxdir parent, oxclause t)
 {
+	if (!t) return;
 	if (t->type == OX_OCLIST)
 	{
 		if (t->u.list.next != NULL)
@@ -1082,18 +1333,20 @@ void ast_oxclause_parent(oxdir parent, oxclause t)
 
 void ast_oxdir_parent(oxcon parent, oxdir t)
 {
-	t->parent = parent;
+	if (!t) return;
 	if (t->clauses)
 		ast_oxclause_parent(t, t->clauses);
+	t->parent = parent;
 }
 
 
 void ast_oxcon_parent(aststmt parent, oxcon t)
 {
-	t->parent = parent;
+	if (!t) return;
 	ast_oxdir_parent(t, t->directive);
 	if (t->body)     /* barrier & flush don't have a body */
 		ast_stmt_parent(parent, t->body);
+	t->parent = parent;
 }
 
 
@@ -1159,49 +1412,128 @@ void ast_parentize(aststmt tree)
 }
 
 
+/* Just parentize the immediate descenants */
+void ast_parentize_shallow(aststmt t)
+{
+	if (t->body)
+		t->body->parent = t;
+	switch (t->type)
+	{
+		case ITERATION:
+			if (t->subtype == SFOR)
+				if (t->u.iteration.init != NULL)
+					t->u.iteration.init->parent = t;
+			break;
+		case SELECTION:
+			if (t->subtype == SIF && t->u.selection.elsebody)
+				t->u.selection.elsebody->parent = t;
+			break;
+		case STATEMENTLIST:
+			if (t->u.next) t->u.next->parent = t;
+			break;
+		case FUNCDEF:
+			if (t->u.declaration.dlist)
+				t->u.declaration.dlist->parent = t;
+			break;
+		case OMPSTMT:
+			t->u.omp->parent = t;
+			if (t->u.omp->body) t->u.omp->body->parent = t;
+			break;
+		case OX_STMT:
+			t->u.ox->parent = t;
+			if (t->u.ox->body) t->u.ox->body->parent = t;
+			break;
+		default:
+			break;
+	}
+}
+
+
 /**
- * Add a statement before another statement in-place
+ * Replace a statement with another statement in-place; the other statement's
+ * node is left untouched but may be optionally freed.
+ * 
+ * @param s         The old statement
+ * @param with      The statement to replace with
+ * @param freewith  If true, the "with" node will be freed
+ */
+void ast_stmt_in_place_replace(aststmt s, aststmt with, bool freewith)
+{
+	aststmt parent = s->parent;
+	*s = *with;
+	s->parent = parent;
+	ast_parentize_shallow(s);
+	if (freewith) free(with);
+}
+
+
+/**
+ * Migrate (the contents of) a statement to a new statement; the original one 
+ * remains as-is, in-place, and obviously ends up with invalid descendants; it 
+ * should thus be modified subsequently. This function is only needed as an 
+ * intermediate step to more complex operations, so as to avoid messing with 
+ * node allocations and explicit parentizing. 
+ * NOTE: If you already have a node N you want to migrate to, then simply use 
+ *       ast_stmt_in_place_replace(N, s, false), i.e. replace N by the given 
+ *       statement but without freeing the given statement.
+ *
+ * @param s  The old statement
+ * @return   The new statement
+ */
+aststmt ast_stmt_in_place_migrate(aststmt s)
+{
+	aststmt to = smalloc(sizeof(struct aststmt_));
+	*to = *s;
+	ast_parentize_shallow(to);
+	return to;
+}
+
+
+/**
+ * Add a statement before another statement in-place; this is actually an
+ * in-place migration followed by an in-place replacement with a blocklist.
  *
  * @param where The old statement
  * @param what  The statement you want to insert
  */
-void ast_stmt_prepend(aststmt where, aststmt what)
+void ast_stmt_in_place_prepend(aststmt where, aststmt what)
 {
 	aststmt cp = smalloc(sizeof(struct aststmt_));
 
-	*cp = *where;                    // Copy the original
+	*cp = *where;                 // Copy the original
 
-	where->type    = STATEMENTLIST;  // Make it a block list
+	where->type = STATEMENTLIST;  // Make it a block list
 	where->subtype = 0;
 
-	where->body    = cp;             // First the original one
-	where->u.next  = what;           // Then the new one
+	where->body = cp;             // First the original one
+	where->u.next = what;         // Then the new one
 
-	where->parent = cp->parent;      // Parentize
+	where->parent = cp->parent;   // Parentize
 	cp->parent = where;
 	what->parent = where;
 }
 
 
 /**
- * Add a statement after another statement in-place
+ * Add a statement after another statement in-place; this is actually an
+ * in-place migration followed by an in-place replacement with a blocklist.
  *
  * @param where The old statement
  * @param what  The statement you want to insert
  */
-void ast_stmt_append(aststmt where, aststmt what)
+void ast_stmt_in_place_append(aststmt where, aststmt what)
 {
 	aststmt cp = smalloc(sizeof(struct aststmt_));
 
-	*cp = *where;                    // Copy the original
+	*cp = *where;                 // Copy the original
 
-	where->type    = STATEMENTLIST;  // Make it a block list
+	where->type = STATEMENTLIST;  // Make it a block list
 	where->subtype = 0;
 
-	where->body    = what;           // First the new one
-	where->u.next  = cp;             // Then the original one
+	where->body = what;           // First the new one
+	where->u.next = cp;           // Then the original one
 
-	where->parent = cp->parent;      // Parentize
+	where->parent = cp->parent;   // Parentize
 	cp->parent = where;
 	what->parent = where;
 }
@@ -1218,14 +1550,27 @@ aststmt ast_get_enclosing_function(aststmt t)
 
 
 /* Prepends a specifier to a declaration or function definition statement */
-void ast_declordef_addspec(aststmt orig, astspec spec)
+void ast_stmt_declordef_addspec(aststmt orig, astspec spec)
 {
 	if (orig->type != DECLARATION && orig->type != FUNCDEF)
-		warning("[ast_declordef_addspec]: (bug) expected a declaration or "
+		warning("[ast_stmt_declordef_addspec]: (bug) expected a declaration or "
 		        "function definition\n\tbut got a node of type %d instead.\n", 
 		        orig->type);
 	else
-		orig->u.declaration.spec = Speclist_right(spec, orig->u.declaration.spec);
+		orig->u.declaration.spec = (orig->u.declaration.spec) ? 
+			Speclist_right(spec, orig->u.declaration.spec) : spec;
+}
+
+
+/* Prepends a specifier to a declaration */
+void ast_decl_addspec(astdecl orig, astspec spec)
+{
+	if (orig->type != DCASTTYPE && orig->type != DPARAM && orig->type != DSTRUCTFIELD)
+		warning("[ast_decl_addspec]: (bug) expected a declaration\n\t "
+		        "but got a node of type %d instead.\n", 
+		        orig->type);
+	else
+		orig->spec = Speclist_right(spec, orig->spec);
 }
 
 
@@ -1266,8 +1611,6 @@ void ast_compound_insert_statement(aststmt tree, aststmt t)
 		{
 			tree->body = BlockList(tree->body, t);
 			tree->body->parent = tree;
-			tree->body->u.next->parent = tree->body;
-			t->parent = tree->body;
 		}
 		return;
 	}
@@ -1285,7 +1628,7 @@ void ast_compound_insert_statement(aststmt tree, aststmt t)
 /* Given a statement, return the closest enclosing OpenMP construct of the
  * given type (or of any type if type is 0); returns NULL if none found.
  */
-ompcon ast_get_enclosing_ompcon(aststmt t, enum dircontype type)
+ompcon ast_get_enclosing_ompcon(aststmt t, ompdirt_e type)
 {
 	for (; t != NULL && t->type != FUNCDEF; t = t->parent)
 		if (t->type == OMPSTMT)
@@ -1328,12 +1671,16 @@ static void progorder(aststmt tree, int dofree)
 
 void ast_linearize(aststmt tree)
 {
-	aststmt            s, parent = tree->parent;
+	aststmt s, parent;
 	setelem(linearize) e;
 
-	if (tree->type != STATEMENTLIST)
+	if (tree == NULL || tree->type != STATEMENTLIST)
 		return;
 
+	if (tree->type == COMPOUND) 
+		tree = tree->body;
+
+	parent = tree->parent;
 	set_init(linearize, &progstmts);
 	progorder(tree, 0);
 	e = progstmts->last;
@@ -1344,13 +1691,184 @@ void ast_linearize(aststmt tree)
 	}
 	else  /* Two or more elements - form a rightward spine */
 	{
-		s = BlockList(e->next->key, e->key);
-		e = e->next;
-		while ((e = e->next) != NULL)
+		s = BlockList(e->prev->key, e->key);
+		e = e->prev;
+		while ((e = e->prev) != NULL)
 			s = BlockList(e->key, s);
 		*tree = *s;
 		free(e);
 	}
 	tree->parent = parent;
 	set_drain(progstmts);
+}
+
+
+/* Display all OpenMP-related clauses or directives that contain the given
+ * substring
+ */
+void ast_search_omp(char *substr)
+{
+	int i, header;
+
+	for (header = 0, i = DCNONE; i < DCLASTDIR; i++)
+		if (ompdirnames[i] && strstr(ompdirnames[i], substr))
+		{
+			if (!header)
+			{
+				printf("--- OpenMP directives ---\n");
+				header++;
+			}
+			printf("  %s\n", ompdirnames[i]);
+		};
+	
+	for (header = 0, i = OCNOCLAUSE+1; i < OCLASTCLAUSE; i++)
+		if (ompclauseinfo[i].name && strstr(ompclauseinfo[i].name, substr))
+		{
+			if (!header)
+			{
+				printf("--- OpenMP clauses ---\n");
+				header++;
+			}
+			printf("  %s\n", ompclauseinfo[i].name);
+		};
+	
+	for (header = 0, i = OC_DontCare+1; i < OC_lastclsubt; i++)
+		if (clausesubs[i] && strstr(clausesubs[i], substr))
+		{
+			if (!header)
+			{
+				printf("--- OpenMP clause arguments ---\n");
+				header++;
+			}
+			printf("  %s\n", clausesubs[i]);
+		};
+	
+	for (header = 0, i = OCM_none+1; i < OCM_lastclmod; i++)
+		if (clausemods[i] && strstr(clausemods[i], substr))
+		{
+			if (!header)
+			{
+				printf("--- OpenMP clause modifiers ---\n");
+				header++;
+			}
+			printf("  %s\n", clausemods[i]);
+		};
+}
+
+
+/**
+ * @brief Returns an integer vector with the constituent elements of a 
+ *        (compound) directive
+ * @param dir the directive
+ * @return the vector or NULL if dir is not compund after all 
+ */
+intvec_t constituent_directives(ompdirt_e dir)
+{
+	switch (dir)
+	{
+		case DCPARSECTIONS:
+			return intvec_new_withelems(2, DCPARALLEL, DCSECTIONS);
+		case DCPARFOR:
+			return intvec_new_withelems(2, DCPARALLEL, DCFOR);
+		case DCPARFORSIMD:
+			return intvec_new_withelems(3, DCPARALLEL, DCFOR, DCSIMD);
+		case DCDISTPARFOR:
+			return intvec_new_withelems(3, DCDISTRIBUTE, DCPARALLEL, DCFOR);
+		case DCDISTPARFORSIMD:
+			return intvec_new_withelems(4, DCDISTRIBUTE, DCPARALLEL, DCFOR, DCSIMD);
+		case DCTEAMSDISTPARFOR:
+			return intvec_new_withelems(4, DCTEAMS, DCDISTRIBUTE, DCPARALLEL, DCFOR);
+		case DCTARGETTEAMSDISTPARFOR:
+			return intvec_new_withelems(5, DCTARGET, DCTEAMS, DCDISTRIBUTE,DCPARALLEL, 
+			                               DCFOR);
+		case DCTEAMSDISTPARFORSIMD:
+			return intvec_new_withelems(5, DCTEAMS, DCDISTRIBUTE, DCPARALLEL, DCFOR, 
+			                               DCSIMD);
+		case DCTARGETTEAMSDISTPARFORSIMD:
+			return intvec_new_withelems(6, DCTARGET, DCTEAMS, DCDISTRIBUTE,DCPARALLEL, 
+			                               DCFOR, DCSIMD);
+		case DCTARGETPARALLEL:
+			return intvec_new_withelems(2, DCTARGET, DCPARALLEL);
+		case DCTARGETPARFOR:
+			return intvec_new_withelems(3, DCTARGET, DCPARALLEL, DCFOR);
+		case DCTEAMSDIST:
+			return intvec_new_withelems(2, DCTEAMS, DCDISTRIBUTE);
+		case DCTEAMSDISTSIMD:
+			return intvec_new_withelems(3, DCTEAMS, DCDISTRIBUTE, DCSIMD);
+		case DCTARGETTEAMS:
+			return intvec_new_withelems(2, DCTARGET, DCTEAMS);
+		case DCTARGETTEAMSDIST:
+			return intvec_new_withelems(3, DCTARGET, DCTEAMS, DCDISTRIBUTE);
+		case DCTARGETTEAMSDISTSIMD:
+			return intvec_new_withelems(4, DCTARGET, DCTEAMS, DCDISTRIBUTE, DCSIMD);
+		default:
+			break;
+	}
+	return NULL;   /* it is not combined after all */
+}
+
+
+static bool _dirs_contain(ompdirt_e what, int ndirs, ...)
+{
+	va_list d;
+	bool    isin = false;
+	
+	va_start(d, ndirs);
+	for (; ndirs >= 0; ndirs--)
+		if (what == va_arg(d, ompdirt_e))
+			isin = true;
+	va_end(d);
+	return isin;
+}
+
+
+/**
+ * @brief Given a plain or combined construct type, check it it is or contains 
+ *        a particular construct.
+ * @param combined  the given (combined) construct type
+ * @param what      the construct type we look for
+ * @return true if what is equal to or included in combined, false otherwise.
+ */
+bool is_or_combines(ompdirt_e combined, ompdirt_e what)
+{
+	switch (combined)
+	{
+		case DCPARSECTIONS:
+			return _dirs_contain(what, 2, DCPARALLEL, DCSECTIONS);
+		case DCPARFOR:
+			return _dirs_contain(what, 2, DCPARALLEL, DCFOR);
+		case DCPARFORSIMD:
+			return _dirs_contain(what, 3, DCPARALLEL, DCFOR, DCSIMD);
+		case DCDISTPARFOR:
+			return _dirs_contain(what, 3, DCDISTRIBUTE, DCPARALLEL, DCFOR);
+		case DCDISTPARFORSIMD:
+			return _dirs_contain(what, 4, DCDISTRIBUTE, DCPARALLEL, DCFOR, DCSIMD);
+		case DCTEAMSDISTPARFOR:
+			return _dirs_contain(what, 4, DCTEAMS, DCDISTRIBUTE, DCPARALLEL, DCFOR);
+		case DCTARGETTEAMSDISTPARFOR:
+			return _dirs_contain(what, 5, DCTARGET, DCTEAMS, DCDISTRIBUTE,DCPARALLEL, 
+			                               DCFOR);
+		case DCTEAMSDISTPARFORSIMD:
+			return _dirs_contain(what, 5, DCTEAMS, DCDISTRIBUTE, DCPARALLEL, DCFOR, 
+			                               DCSIMD);
+		case DCTARGETTEAMSDISTPARFORSIMD:
+			return _dirs_contain(what, 6, DCTARGET, DCTEAMS, DCDISTRIBUTE,DCPARALLEL, 
+			                               DCFOR, DCSIMD);
+		case DCTARGETPARALLEL:
+			return _dirs_contain(what, 2, DCTARGET, DCPARALLEL);
+		case DCTARGETPARFOR:
+			return _dirs_contain(what, 3, DCTARGET, DCPARALLEL, DCFOR);
+		case DCTEAMSDIST:
+			return _dirs_contain(what, 2, DCTEAMS, DCDISTRIBUTE);
+		case DCTEAMSDISTSIMD:
+			return _dirs_contain(what, 3, DCTEAMS, DCDISTRIBUTE, DCSIMD);
+		case DCTARGETTEAMS:
+			return _dirs_contain(what, 2, DCTARGET, DCTEAMS);
+		case DCTARGETTEAMSDIST:
+			return _dirs_contain(what, 3, DCTARGET, DCTEAMS, DCDISTRIBUTE);
+		case DCTARGETTEAMSDISTSIMD:
+			return _dirs_contain(what, 4, DCTARGET, DCTEAMS, DCDISTRIBUTE, DCSIMD);
+		default:
+			return (combined == what);
+	}
 }

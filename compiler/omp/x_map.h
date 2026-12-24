@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_map.h -- mapping-related code */
@@ -36,17 +36,17 @@
 #define REFER_DELETE   8 
 
 
-typedef aststmt (*muper_t)(setelem(vars) origvar, astexpr device, int update);
+typedef aststmt (*muper_t)(setelem(vars) origvar, astexpr device, int update, int map_type);
 typedef aststmt (*muperx_t)(setelem(xlitems) origvar, astexpr device, int upd);
 
 
 /* Produces a statement to map a #target or a #target data variable */
-extern aststmt xm_map_structured(setelem(vars) e, astexpr ignore, int update);
+extern aststmt xm_map_structured(setelem(vars) e, astexpr ignore, int update, int map_type);
 /* Produces a statement to map a #target declare link or exit data variable */
 extern aststmt xm_map_unstructured(setelem(vars) e, astexpr devexpr, int update);
 
 /* Produces a statement to unmap a #target or a #target data variable. */
-extern aststmt xm_unmap_structured(setelem(vars) e, astexpr ignore, int how);
+extern aststmt xm_unmap_structured(setelem(vars) e, astexpr ignore, int how, int map_type);
 /* Produces a statement to unmap a #target declare link or exit data variable */
 extern aststmt xm_unmap_unstructured(setelem(vars) e, astexpr devexpr, int how);
 
@@ -54,7 +54,7 @@ extern aststmt xm_unmap_unstructured(setelem(vars) e, astexpr devexpr, int how);
  * function "func". The generated code is returned through "stmt".
  */
 extern int xm_mup_set(set(vars) s, aststmt *stmt, 
-             astexpr devexpr, muper_t func, int updatehow, char *comment);
+             astexpr devexpr, muper_t func, int updatehow, int map_type, char *comment);
 
 /* Produces a statement to map a #target declare link or enter data variable */
 extern aststmt xm_map_xlitem(setelem(xlitems) e, astexpr devexpr, int how);

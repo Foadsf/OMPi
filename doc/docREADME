@@ -9,7 +9,7 @@ docREADME
 
 This directory contains a number of documentation files, mostly
 targeted to developers. More documentation is available on
-OMPi's web site (http://paragroup.cs.uoi.gr/wpsite/software/ompi/).
+OMPi's web site (https://paragroup.cse.uoi.gr/wpsite/software/ompi/).
 
 Here is a list of documents:
 
@@ -20,13 +20,13 @@ Here is a list of documents:
 		Documents behaviors of the OMPi compiler, which are
 		described as implementation-defined in the OpenMP specifications
 
-		nestedparallel.txt:
+	nestedparallel.txt:
 		Information about nested parallelism support in OMPi.
 
-	runtime.txt:
+	runtime-host.txt:
 		Information about the host runtime system of OMPi.
 
-	runtime-dev.txt:
+	runtime-devices.txt:
 		Information about the device runtime subsystem of OMPi.
 
 	sysdeps.txt:

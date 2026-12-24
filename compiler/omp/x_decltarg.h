@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_decltarg.h */
@@ -27,6 +27,7 @@
 
 #include "ast.h"
 #include "stddefs.h"
+#include "ast_vars.h"
 #include "x_cars.h"
 
 #define declvars_exist() (declare_variables && !set_isempty(declare_variables))
@@ -50,10 +51,12 @@ extern ompclt_e decltarg_id_clause(symbol s);
 
 extern void decltarg_struct_code(aststmt *initvars, aststmt *regstmts,
                                  aststmt *structinit);
-extern aststmt decltarg_kernel_globals();
-extern aststmt decltarg_kernel_struct_code();
-extern aststmt decltarg_gpu_kernel_varinits();
-extern astexpr decltarg_offload_arguments();
-extern astdecl decltarg_gpu_kernel_parameters();
+extern aststmt decltarg_kernel_globals(int id);
+extern aststmt decltarg_kernel_struct_code(void);
+extern aststmt decltarg_gpu_kernel_varinits(void); // codetarg id
+extern astexpr decltarg_offload_arguments_withsize(void);
+extern astexpr decltarg_offload_arguments(void);
+extern astexpr decltarg_num_offload_arguments(void);
+extern astdecl decltarg_gpu_kernel_parameters(void); // codetarg id
 
 #endif /* __X_DECLTARG_H__ */

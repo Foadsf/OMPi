@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_free.c -- free the nodes on an AST */
@@ -27,6 +27,7 @@
 #include <assert.h>
 #include "ast_traverse.h"
 #include "ast_free.h"
+#include "assorted.h"
 
 static travopts_t *freetrops;
 
@@ -88,7 +89,7 @@ static void free_spec(astspec t, void *ignore, int ignore2)
 {
 	if (t) 
 	{
-		if (t->type == ATTRSPEC && t->u.txt != NULL)
+		if ((t->type == ATTRSPEC || t->type == ASMNAMESPEC) && t->u.txt != NULL)
 			free(t->u.txt);
 		free(t);
 	}
@@ -121,7 +122,11 @@ void ast_ompxli_free(ompxli xl)
 static void free_ompclause(ompclause t, void *ignore, int ignore2)
 {
 	// TODO: fix memory leak for extended list items...
-	if (t) free(t);
+	if (t) 
+	{
+		if (t->modifs) intvec_free(t->modifs);
+		free(t);
+	}
 }
 
 

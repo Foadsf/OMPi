@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* MAL_SCAN.C -- Simple re-entrant scanner for MAL */
@@ -47,18 +47,19 @@ static keyval_t keyword[] = {
 };
 
 
-typedef struct {
-	char *inputstring;       /* If reading from a string */
-	FILE *fp;                /* If reading from a file */
-	void (*nextcharfunc)();  /* Function to call upon nextchar() */
-	int  stringpos;          /* current pos in string (if str scan) */
-	int  linepos;            /* position in current line */
-	int  currline;           /* current line no. */
-	char currchar;           /* current char (always 1 ahead) */
-	char toktext[BUFSIZE+1]; /* The caller can find the text here */
-	int  toklen;             /* = strlen( toktext ) */
-	int  tokival;            /* Here is any read integer stored */
-} scanner_t;
+typedef struct scanner_ scanner_t;
+struct scanner_ {
+	char *inputstring;                 /* If reading from a string */
+	FILE *fp;                          /* If reading from a file */
+	void (*nextcharfunc)(scanner_t *); /* Function to call upon nextchar() */
+	int  stringpos;                    /* current pos in string (if str scan) */
+	int  linepos;                      /* position in current line */
+	int  currline;                     /* current line no. */
+	char currchar;                     /* current char (always 1 ahead) */
+	char toktext[BUFSIZE+1];           /* The caller can find the text here */
+	int  toklen;                       /* = strlen( toktext ) */
+	int  tokival;                      /* Here is any read integer stored */
+};
 
 
 /* Get next char from a file */
@@ -256,11 +257,12 @@ int mal_scan_nexttoken(void *ss)
 		return ( check_keyword(s, s->toktext) );
 	}
 
-	s->toktext[0] = c = curCH;
+	s->toktext[0] = curCH;
 	nextchar(s);                      /* Always 1 char ahead */
 
 	SECONDCHAR:
 
+	c = s->toktext[0];
 	s->toktext[1] = curCH;      /* If only 1 char needed we'll correct it */
 	s->toktext[ s->toklen = 2 ] = 0;  /* Ditto */
 

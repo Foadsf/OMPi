@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_arrays.c -- Utilities for arrays and array sections */
@@ -26,7 +26,7 @@
 #include "ast_free.h"
 #include "ast_copy.h"
 #include "ompi.h"
-#include "x_arith.h"
+#include "ast_arith.h"
 #include "x_arrays.h"
 
 
@@ -151,11 +151,11 @@ astexpr arr_section_baseelement(ompxli arrsec, astexpr base)
  *               If NULL, the xlitem name is used.
  * @return       The expression (#bytes)
  */
-astexpr arr_section_offset(ompxli arrsec, symbol arrid)
+astexpr arr_section_offset_inbytes(ompxli arrsec, symbol arrid)
 {
 	astexpr   e = Identifier(arrid ? arrid : arrsec->id);
 	omparrdim d;
-	int       err, n, zero = 1;
+	int       err; //, n, zero = 1;
 	
 	assert(arrsec->dim != NULL);
 	
@@ -169,14 +169,14 @@ astexpr arr_section_offset(ompxli arrsec, symbol arrid)
 	{
 		e = ArrayIndex(e, ast_expr_copy(d->lb));
 		/* try to keep it minimal for simple cases */
-		if (!xar_expr_is_constant(d->lb))
-			zero = 0;
-		else
+		if (xar_expr_is_constant(d->lb))
 		{
-			n = xar_calc_int_expr(d->lb, &err);
-			if (!err && n != 0)
-				zero = 0;
+			/* n = */ xar_calc_int_expr(d->lb, &err);
+			/* if (!err && n != 0)
+				zero = 0; */
 		}
+		/* else
+			zero = 0; */
 	}
 	
 	/* ( (void*) &var[lb][lb]..[lb] - (void*) var ) */
@@ -185,6 +185,47 @@ astexpr arr_section_offset(ompxli arrsec, symbol arrid)
 	           CastVoidStar( UOAddress(e) ), 
 	           CastVoidStar( Identifier(arrid ? arrid : arrsec->id) ) 
 	         )
+	       );
+}
+
+
+/**
+ * Returns an expression with the offset of the base element of an array section
+ * wrt to the beginning of the array.
+ * The offset is in bytes (not elements).
+ * 
+ * @param arrsec The xlitem (assumed to be an array section)
+ * @return       The expression (#bytes)
+ */
+astexpr arr_section_offset_inelems(ompxli arrsec)
+{
+	astexpr   e = Identifier(arrsec->id);
+	omparrdim d;
+	int       err; //, n, zero = 1;
+	
+	assert(arrsec->dim != NULL);
+	
+	/* Just a single dimension */
+	if (arrsec->dim->next == NULL)
+		return Parenthesis(ast_expr_copy(arrsec->dim->lb));
+	
+	for (d = arrsec->dim; d; d = d->next)
+	{
+		e = ArrayIndex(e, ast_expr_copy(d->lb));
+		/* try to keep it minimal for simple cases */
+		if (xar_expr_is_constant(d->lb))
+		{
+			/* n = */ xar_calc_int_expr(d->lb, &err);
+			/* if (!err && n != 0)
+				zero = 0; */
+		}
+		/* else
+			zero = 0; */
+	}
+	
+	/* ( (void*) &var[lb][lb]..[lb] - (void*) var ) */
+	return Parenthesis(
+	         BinaryOperator(BOP_sub, UOAddress(e), Identifier(arrsec->id) ) 
 	       );
 }
 
@@ -245,7 +286,7 @@ astexpr arr_section_length(ompxli arrsec, int whichdims)
 			if (!err && n == 0 && whichdims >= 0)
 			{
 				if (length) ast_expr_free(length);
-				return ( numConstant(0) );
+				return ( ZeroExpr() );
 			}
 		}
 		dimlen = Parenthesis(dimlen);

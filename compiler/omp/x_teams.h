@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_teams.h -- transform target teams constructs */
@@ -26,8 +26,14 @@
 #define __X_TEAMS_H__
 
 #include "ast.h"
+#include "x_cars.h"
 
 extern void xform_teams(aststmt *t);
 extern void xform_targetteams(aststmt *t);
-
+extern void xform_teamsdistsimd(aststmt *t);
+extern void xform_teamsdistparfor(aststmt *t);
+extern void xform_teamsdistparforsimd(aststmt *t);
+extern void xform_targetteamsdistparfor(aststmt *t);
+extern void xform_targetteamsdistsimd(aststmt *t);
+extern void xform_targetteamsdistparforsimd(aststmt *t);
 #endif

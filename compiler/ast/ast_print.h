@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_print.h -- a non-reentrant way to print the AST onto a string buffer */
@@ -34,6 +34,7 @@ extern void ast_decl_print(str s, astdecl tree);
 extern void ast_spec_print(str s, astspec tree);
 extern void ast_ompdir_print(str s, ompdir tree);
 extern void ast_ompcon_print(str s, ompcon tree);
+extern void ast_ompclause_print(str s, ompclause tree);
 
 /* OMPi-extensions
  */

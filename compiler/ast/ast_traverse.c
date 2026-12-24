@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_traverse.c -- generic traversal of the AST using callbacks @ each node */
@@ -78,6 +78,8 @@ void ast_stmt_iteration_traverse(aststmt tree, travopts_t *trop)
 			pre_visit_stmt(trop, for_c, tree);
 			if (tree->u.iteration.init != NULL)
 			{
+				ast_stmt_traverse(tree->u.iteration.init, trop);
+#if 0
 				if (tree->u.iteration.init->type == EXPRESSION)
 				{
 					if (tree->u.iteration.init->u.expr != NULL)
@@ -89,6 +91,7 @@ void ast_stmt_iteration_traverse(aststmt tree, travopts_t *trop)
 					if (tree->u.iteration.init->u.declaration.decl)
 						ast_decl_traverse(tree->u.iteration.init->u.declaration.decl, trop);
 				}
+#endif
 			}
 			if (tree->u.iteration.cond != NULL)
 				ast_expr_traverse(tree->u.iteration.cond, trop);
@@ -289,8 +292,9 @@ void ast_expr_traverse(astexpr tree, travopts_t *trop)
 			break;
 		case ARRAYIDX:
 			pre_visit_expr(trop, arrayidx_c, tree);
-			ast_expr_traverse(tree->left, trop);
 			ast_expr_traverse(tree->right, trop);
+			mid_visit_expr(trop, arrayidx_c, tree);
+			ast_expr_traverse(tree->left, trop);
 			post_visit_expr(trop, arrayidx_c, tree);
 			break;
 		case DOTFIELD:
@@ -323,7 +327,8 @@ void ast_expr_traverse(astexpr tree, travopts_t *trop)
 			break;
 		case UOP:
 			pre_visit_expr(trop, uop_c, tree);
-			if (tree->opid == UOP_sizeoftype || tree->opid == UOP_typetrick)
+			if (tree->opid == UOP_sizeoftype || tree->opid == UOP_alignoftype || 
+			    tree->opid == UOP_typetrick)
 				ast_decl_traverse(tree->u.dtype, trop);
 			else
 				ast_expr_traverse(tree->left, trop);
@@ -462,7 +467,20 @@ void ast_spec_traverse(astspec tree, travopts_t *trop)
 			post_visit_spec(trop, speclist_c, tree);
 			break;
 		case ATTRSPEC:
+		case ASMNAMESPEC:
 			visit_spec(trop, spec_c, tree);
+			break;
+		case TYPEOFEXPR:
+			pre_visit_spec(trop, spec_c, tree);
+			if (tree->u.expr)
+				ast_expr_traverse(tree->u.expr, trop);
+			post_visit_spec(trop, spec_c, tree);
+			break;
+		case TYPEOFTYPE:
+			pre_visit_spec(trop, spec_c, tree);
+			if (tree->u.decl)
+				ast_decl_traverse(tree->u.decl, trop);
+			post_visit_spec(trop, spec_c, tree);
 			break;
 		default:
 			fprintf(stderr, "[ast_spec_traverse]: b u g !!\n");
@@ -470,14 +488,20 @@ void ast_spec_traverse(astspec tree, travopts_t *trop)
 }
 
 
+/*
+#define check_guided_visit_decl(trop,f,t);\
+	{ if ((trop)->declc.f) { ((trop)->declc.f)(t,trop,PREVISIT); break; } }
 #define visit_decl(trop,f,t);\
-	{	if ((trop)->declc.f) ((trop)->declc.f)(t,(trop)->starg,PREVISIT);	}
+	{ if ((trop)->declc.f) ((trop)->declc.f)(t,(trop)->starg,PREVISIT); }
+*/
 #define pre_visit_decl(trop,f,t);\
-	{	if ((trop)->declc.f && (trop)->when & PREVISIT)\
-			((trop)->declc.f)(t,(trop)->starg,PREVISIT);	}
+	{ if ((trop)->guided && (trop)->declc.f) \
+	    { ((trop)->declc.f)(t,trop,PREVISIT); break; } \
+		if ((trop)->declc.f && (trop)->when & PREVISIT)\
+			((trop)->declc.f)(t,(trop)->starg,PREVISIT); }
 #define post_visit_decl(trop,f,t);\
-	{	if ((trop)->declc.f && (trop)->when & POSTVISIT)\
-			((trop)->declc.f)(t,(trop)->starg,POSTVISIT);	}
+	{ if ((trop)->declc.f && (trop)->when & POSTVISIT)\
+			((trop)->declc.f)(t,(trop)->starg,POSTVISIT); }
 
 
 void ast_decl_traverse(astdecl tree, travopts_t *trop)
@@ -488,7 +512,7 @@ void ast_decl_traverse(astdecl tree, travopts_t *trop)
 	switch (tree->type)
 	{
 		case DIDENT:
-			visit_decl(trop, dident_c, tree);
+			pre_visit_decl(trop, dident_c, tree);
 			break;
 		case DPAREN:
 			pre_visit_decl(trop, dparen_c, tree);
@@ -522,9 +546,11 @@ void ast_decl_traverse(astdecl tree, travopts_t *trop)
 			break;
 		case DECLARATOR:
 			pre_visit_decl(trop, declarator_c, tree);
-			if (tree->spec)      /* pointer */
+			if (tree->spec)       /* pointer */
 				ast_spec_traverse(tree->spec, trop);
 			ast_decl_traverse(tree->decl, trop);
+			if (tree->postspec)   /* post-declarator specifiers */
+				ast_spec_traverse(tree->postspec, trop);
 			post_visit_decl(trop, declarator_c, tree);
 			break;
 		case ABSDECLARATOR:
@@ -543,7 +569,7 @@ void ast_decl_traverse(astdecl tree, travopts_t *trop)
 			post_visit_decl(trop, dparam_c, tree);
 			break;
 		case DELLIPSIS:
-			visit_decl(trop, dellipsis_c, tree);
+			pre_visit_decl(trop, dellipsis_c, tree);
 			break;
 		case DBIT:
 			pre_visit_decl(trop, dbit_c, tree);
@@ -654,16 +680,29 @@ void ast_ompclause_traverse(ompclause t, travopts_t *trop)
 		case OCIF:
 		case OCFINAL:
 		case OCNUMTHREADS:
+		case OCFILTER:
 		case OCDEVICE:
+		case OCDISTSCHEDULE:
 		case OCSCHEDULE:
-		case OCNUMTEAMS:
 		case OCTHREADLIMIT:
 		case OCHINT:
 		case OCPRIORITY:
+		/* new-clause.sh:ast_traverse_expr */
 			pre_visit_ompclause(trop, ompclexpr_c, t);
 			if (!PRUNING(trop, ompclexpr_c))
 				if (t->u.expr)
 					ast_expr_traverse(t->u.expr, trop);
+			post_visit_ompclause(trop, ompclexpr_c, t);
+			break;
+		case OCNUMTEAMS:
+			pre_visit_ompclause(trop, ompclexpr_c, t);
+			if (!PRUNING(trop, ompclexpr_c))
+			{
+				if (t->u.x2.expr1)
+					ast_expr_traverse(t->u.x2.expr1, trop);
+				if (t->u.x2.expr2)
+					ast_expr_traverse(t->u.x2.expr2, trop);
+			}
 			post_visit_ompclause(trop, ompclexpr_c, t);
 			break;
 		case OCLIST:
@@ -703,6 +742,8 @@ void ast_ompclause_traverse(ompclause t, travopts_t *trop)
 		case OCLINK:
 		case OCREDUCTION:
 		case OCMAP:
+		case OCINREDUCTION:
+		case OCTASKREDUCTION:
 			pre_visit_ompclause(trop, ompclvars_c, t);
 			if (!PRUNING(trop, ompclvars_c))
 				ast_ompxli_traverse(t->u.xlist, trop);
@@ -710,8 +751,10 @@ void ast_ompclause_traverse(ompclause t, travopts_t *trop)
 			break;
 		case OCDEFAULT:
 		case OCPROCBIND:
+		case OCFAIL:
 		case OCCOLLAPSE:
 		case OCNOWAIT:
+		case OCEXT:
 		case OCORDERED:
 		case OCORDEREDNUM:
 		case OCUNTIED:
@@ -721,6 +764,27 @@ void ast_ompclause_traverse(ompclause t, travopts_t *trop)
 		case OCFOR:
 		case OCTASKGROUP:
 		case OCDEFAULTMAP:
+		case OCREVERSEOFFLOAD:
+		case OCUNIFIEDADDRESS:
+		case OCUNIFIEDSHAREDMEMORY:
+		case OCATOMICDEFAULTMEMORDER:
+		case OCDYNAMICALLOCATORS:
+		case OCTAG:
+		case OCREAD:
+		case OCWRITE:
+		case OCUPDATE:
+		case OCCAPTURE:
+		case OCSEQCST:
+		case OCACQREL:
+		case OCACQUIRE:
+		case OCRELEASE:
+		case OCRELAXED:
+		case OCCOMPARE:
+		case OCWEAK:
+		case OCAT:
+		case OCSEVERITY:
+		case OCMESSAGE:
+		/* new-clause.sh:ast_traverse_plain */
 			visit_ompclause(trop, ompclplain_c, t);
 			break;
 		default:
@@ -756,6 +820,8 @@ void ast_ompdir_traverse(ompdir t, travopts_t *trop)
 			pre_visit_ompdircon(trop, ompdirflush_c, t);
 			if (t->u.varlist)
 				ast_decl_traverse(t->u.varlist, trop);
+			if (t->clauses)
+				ast_ompclause_traverse(t->clauses, trop);
 			post_visit_ompdircon(trop, ompdirflush_c, t);
 			break;
 		case DCTHREADPRIVATE:
@@ -830,6 +896,7 @@ void ast_oxclause_traverse(oxclause t, travopts_t *trop)
 		case OX_OCREMOTE:
 		case OX_OCSTART:
 		case OX_OCSTRIDE:
+		case OX_OCTAG:
 			pre_visit_oxnode(trop, oxclexpr_c, t);
 			ast_expr_traverse(t->u.expr, trop);
 			post_visit_oxnode(trop, oxclexpr_c, t);
@@ -845,6 +912,8 @@ void ast_oxclause_traverse(oxclause t, travopts_t *trop)
 				ast_oxclause_traverse(t->u.list.elem, trop);
 			post_visit_oxnode(trop, oxcllist_c, t);
 			break;
+		default:
+			break;
 	}
 }
 
@@ -855,8 +924,11 @@ void ast_oxdir_traverse(oxdir t, travopts_t *trop)
 		return;
 	
 	pre_visit_oxnode(trop, oxdirall_c, t);
-	if (t->clauses)
-		ast_oxclause_traverse(t->clauses, trop);
+	if (t->type == OX_DCPROCEXT)
+		ast_decl_traverse(t->varlist, trop);
+	else
+		if (t->clauses)
+			ast_oxclause_traverse(t->clauses, trop);
 	post_visit_oxnode(trop, oxdirall_c, t);
 }
 
@@ -884,21 +956,16 @@ void ast_oxcon_traverse(oxcon t, travopts_t *trop)
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 
-void travopts_init_batch(travopts_t *trop, 
-                    void (*stmtcb)(aststmt t,        void *starg, int vistime), 
-                    void (*exprcb)(astexpr t,        void *starg, int vistime),
-                    void (*speccb)(astspec t,        void *starg, int vistime), 
-                    void (*declcb)(astdecl t,        void *starg, int vistime),
-                    void (*ompclausecb)(ompclause t, void *starg, int vistime), 
-                    void (*ompdircb)(ompdir t,       void *starg, int vistime),
-                    void (*ompconcb)(ompcon t,       void *starg, int vistime), 
-                    void (*oxclausecb)(oxclause t,   void *starg, int vistime),
-                    void (*oxdircb)(oxdir t,         void *starg, int vistime), 
-                    void (*oxconcb)(oxcon t,         void *starg, int vistime))
+void travopts_init_batch(travopts_t *trop, stmtcbf_t stmtcb, exprcbf_t exprcb,
+                         speccbf_t speccb, declcbf_t declcb, 
+                         oclacbf_t ompclausecb, odircbf_t ompdircb, 
+                         oconcbf_t ompconcb, xclacbf_t oxclausecb,
+                         xdircbf_t oxdircb, xconcbf_t oxconcb)
 {
 	trop->when    = PREVISIT;              /* Just give a default */
 	trop->lrorder = LRORDER;
 	trop->starg   = NULL;
+	trop->guided  = 0;
 	
 	trop->doexpr = (exprcb != NULL);
 	trop->dospec = (speccb != NULL);

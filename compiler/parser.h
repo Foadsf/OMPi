@@ -1,8 +1,9 @@
-/* A Bison parser, made by GNU Bison 3.0.4.  */
+/* A Bison parser, made by GNU Bison 3.7.4.  */
 
 /* Bison interface for Yacc-like parsers in C
 
-   Copyright (C) 1984, 1989-1990, 2000-2015 Free Software Foundation, Inc.
+   Copyright (C) 1984, 1989-1990, 2000-2015, 2018-2020 Free Software Foundation,
+   Inc.
 
    This program is free software: you can redistribute it and/or modify
    it under the terms of the GNU General Public License as published by
@@ -30,8 +31,12 @@
    This special exception was added by the Free Software Foundation in
    version 2.2 of Bison.  */
 
-#ifndef YY_YY_PARSER_H_INCLUDED
-# define YY_YY_PARSER_H_INCLUDED
+/* DO NOT RELY ON FEATURES THAT ARE NOT DOCUMENTED in the manual,
+   especially those whose name start with YY_ or yy_.  They are
+   private implementation details that can be changed or removed.  */
+
+#ifndef YY_YY_COMPILER_PARSER_H_INCLUDED
+# define YY_YY_COMPILER_PARSER_H_INCLUDED
 /* Debug traces.  */
 #ifndef YYDEBUG
 # define YYDEBUG 0
@@ -40,403 +45,248 @@
 extern int yydebug;
 #endif
 
-/* Token type.  */
+/* Token kinds.  */
 #ifndef YYTOKENTYPE
 # define YYTOKENTYPE
   enum yytokentype
   {
-    NOELSE = 258,
-    ELSE = 259,
-    START_SYMBOL_EXPRESSION = 260,
-    START_SYMBOL_BLOCKLIST = 261,
-    START_SYMBOL_TRANSUNIT = 262,
-    IDENTIFIER = 263,
-    TYPE_NAME = 264,
-    CONSTANT = 265,
-    STRING_LITERAL = 266,
-    PTR_OP = 267,
-    INC_OP = 268,
-    DEC_OP = 269,
-    LEFT_OP = 270,
-    RIGHT_OP = 271,
-    LE_OP = 272,
-    GE_OP = 273,
-    EQ_OP = 274,
-    NE_OP = 275,
-    AND_OP = 276,
-    OR_OP = 277,
-    MUL_ASSIGN = 278,
-    DIV_ASSIGN = 279,
-    MOD_ASSIGN = 280,
-    ADD_ASSIGN = 281,
-    SUB_ASSIGN = 282,
-    LEFT_ASSIGN = 283,
-    RIGHT_ASSIGN = 284,
-    AND_ASSIGN = 285,
-    XOR_ASSIGN = 286,
-    OR_ASSIGN = 287,
-    SIZEOF = 288,
-    TYPEDEF = 289,
-    EXTERN = 290,
-    STATIC = 291,
-    AUTO = 292,
-    REGISTER = 293,
-    RESTRICT = 294,
-    CHAR = 295,
-    SHORT = 296,
-    INT = 297,
-    LONG = 298,
-    SIGNED = 299,
-    UNSIGNED = 300,
-    FLOAT = 301,
-    DOUBLE = 302,
-    CONST = 303,
-    VOLATILE = 304,
-    VOID = 305,
-    INLINE = 306,
-    UBOOL = 307,
-    UCOMPLEX = 308,
-    UIMAGINARY = 309,
-    STRUCT = 310,
-    UNION = 311,
-    ENUM = 312,
-    ELLIPSIS = 313,
-    CASE = 314,
-    DEFAULT = 315,
-    IF = 316,
-    SWITCH = 317,
-    WHILE = 318,
-    DO = 319,
-    FOR = 320,
-    GOTO = 321,
-    CONTINUE = 322,
-    BREAK = 323,
-    RETURN = 324,
-    __BUILTIN_VA_ARG = 325,
-    __BUILTIN_OFFSETOF = 326,
-    __BUILTIN_TYPES_COMPATIBLE_P = 327,
-    __ATTRIBUTE__ = 328,
-    __ASM__ = 329,
-    PRAGMA_OTHER = 330,
-    PRAGMA_OMP = 331,
-    PRAGMA_OMP_THREADPRIVATE = 332,
-    OMP_PARALLEL = 333,
-    OMP_SECTIONS = 334,
-    OMP_NOWAIT = 335,
-    OMP_ORDERED = 336,
-    OMP_SCHEDULE = 337,
-    OMP_STATIC = 338,
-    OMP_DYNAMIC = 339,
-    OMP_GUIDED = 340,
-    OMP_RUNTIME = 341,
-    OMP_AUTO = 342,
-    OMP_SECTION = 343,
-    OMP_AFFINITY = 344,
-    OMP_SINGLE = 345,
-    OMP_MASTER = 346,
-    OMP_CRITICAL = 347,
-    OMP_BARRIER = 348,
-    OMP_ATOMIC = 349,
-    OMP_FLUSH = 350,
-    OMP_PRIVATE = 351,
-    OMP_FIRSTPRIVATE = 352,
-    OMP_LASTPRIVATE = 353,
-    OMP_SHARED = 354,
-    OMP_DEFAULT = 355,
-    OMP_NONE = 356,
-    OMP_REDUCTION = 357,
-    OMP_COPYIN = 358,
-    OMP_NUMTHREADS = 359,
-    OMP_COPYPRIVATE = 360,
-    OMP_FOR = 361,
-    OMP_IF = 362,
-    OMP_TASK = 363,
-    OMP_UNTIED = 364,
-    OMP_TASKWAIT = 365,
-    OMP_COLLAPSE = 366,
-    OMP_FINAL = 367,
-    OMP_MERGEABLE = 368,
-    OMP_TASKYIELD = 369,
-    OMP_READ = 370,
-    OMP_WRITE = 371,
-    OMP_CAPTURE = 372,
-    OMP_UPDATE = 373,
-    OMP_MIN = 374,
-    OMP_MAX = 375,
-    OMP_PROCBIND = 376,
-    OMP_CLOSE = 377,
-    OMP_SPREAD = 378,
-    OMP_SIMD = 379,
-    OMP_INBRANCH = 380,
-    OMP_NOTINBRANCH = 381,
-    OMP_UNIFORM = 382,
-    OMP_LINEAR = 383,
-    OMP_ALIGNED = 384,
-    OMP_SIMDLEN = 385,
-    OMP_SAFELEN = 386,
-    OMP_DECLARE = 387,
-    OMP_TARGET = 388,
-    OMP_DATA = 389,
-    OMP_DEVICE = 390,
-    OMP_MAP = 391,
-    OMP_ALLOC = 392,
-    OMP_TO = 393,
-    OMP_FROM = 394,
-    OMP_TOFROM = 395,
-    OMP_END = 396,
-    OMP_TEAMS = 397,
-    OMP_DISTRIBUTE = 398,
-    OMP_NUMTEAMS = 399,
-    OMP_THREADLIMIT = 400,
-    OMP_DISTSCHEDULE = 401,
-    OMP_DEPEND = 402,
-    OMP_IN = 403,
-    OMP_OUT = 404,
-    OMP_INOUT = 405,
-    OMP_TASKGROUP = 406,
-    OMP_SEQ_CST = 407,
-    OMP_CANCEL = 408,
-    OMP_INITIALIZER = 409,
-    PRAGMA_OMP_CANCELLATIONPOINT = 410,
-    OMP_HINT = 411,
-    OMP_SOURCE = 412,
-    OMP_SINK = 413,
-    OMP_RELEASE = 414,
-    OMP_DELETE = 415,
-    OMP_ALWAYS = 416,
-    OMP_ENTER = 417,
-    OMP_EXIT = 418,
-    OMP_IS_DEVICE_PTR = 419,
-    OMP_USE_DEVICE_PTR = 420,
-    OMP_PRIORITY = 421,
-    OMP_TASKLOOP = 422,
-    OMP_THREADS = 423,
-    OMP_LINK = 424,
-    OMP_DEFAULTMAP = 425,
-    OMP_SCALAR = 426,
-    OMP_MONOTONIC = 427,
-    OMP_NONMONOTONIC = 428,
-    OMP_PRIMARY = 429,
-    PRAGMA_OMPIX = 430,
-    OMPIX_TASKDEF = 431,
-    OMPIX_TASKSYNC = 432,
-    OMPIX_UPONRETURN = 433,
-    OMPIX_ATNODE = 434,
-    OMPIX_DETACHED = 435,
-    OMPIX_ATWORKER = 436,
-    OMPIX_TASKSCHEDULE = 437,
-    OMPIX_STRIDE = 438,
-    OMPIX_START = 439,
-    OMPIX_SCOPE = 440,
-    OMPIX_NODES = 441,
-    OMPIX_WORKERS = 442,
-    OMPIX_LOCAL = 443,
-    OMPIX_GLOBAL = 444,
-    OMPIX_HERE = 445,
-    OMPIX_REMOTE = 446,
-    OMPIX_HINTS = 447,
-    OMPIX_TIED = 448
+    YYEMPTY = -2,
+    YYEOF = 0,                     /* "end of file"  */
+    YYerror = 256,                 /* error  */
+    YYUNDEF = 257,                 /* "invalid token"  */
+    START_SYMBOL_EXPRESSION = 258, /* START_SYMBOL_EXPRESSION  */
+    START_SYMBOL_BLOCKLIST = 259,  /* START_SYMBOL_BLOCKLIST  */
+    START_SYMBOL_TRANSUNIT = 260,  /* START_SYMBOL_TRANSUNIT  */
+    IDENTIFIER = 261,              /* IDENTIFIER  */
+    TYPE_NAME = 262,               /* TYPE_NAME  */
+    CONSTANT = 263,                /* CONSTANT  */
+    STRING_LITERAL = 264,          /* STRING_LITERAL  */
+    PTR_OP = 265,                  /* PTR_OP  */
+    INC_OP = 266,                  /* INC_OP  */
+    DEC_OP = 267,                  /* DEC_OP  */
+    LEFT_OP = 268,                 /* LEFT_OP  */
+    RIGHT_OP = 269,                /* RIGHT_OP  */
+    LE_OP = 270,                   /* LE_OP  */
+    GE_OP = 271,                   /* GE_OP  */
+    EQ_OP = 272,                   /* EQ_OP  */
+    NE_OP = 273,                   /* NE_OP  */
+    AND_OP = 274,                  /* AND_OP  */
+    OR_OP = 275,                   /* OR_OP  */
+    MUL_ASSIGN = 276,              /* MUL_ASSIGN  */
+    DIV_ASSIGN = 277,              /* DIV_ASSIGN  */
+    MOD_ASSIGN = 278,              /* MOD_ASSIGN  */
+    ADD_ASSIGN = 279,              /* ADD_ASSIGN  */
+    SUB_ASSIGN = 280,              /* SUB_ASSIGN  */
+    LEFT_ASSIGN = 281,             /* LEFT_ASSIGN  */
+    RIGHT_ASSIGN = 282,            /* RIGHT_ASSIGN  */
+    AND_ASSIGN = 283,              /* AND_ASSIGN  */
+    XOR_ASSIGN = 284,              /* XOR_ASSIGN  */
+    OR_ASSIGN = 285,               /* OR_ASSIGN  */
+    SIZEOF = 286,                  /* SIZEOF  */
+    ALIGNOF = 287,                 /* ALIGNOF  */
+    TYPEOF = 288,                  /* TYPEOF  */
+    TYPEDEF = 289,                 /* TYPEDEF  */
+    EXTERN = 290,                  /* EXTERN  */
+    STATIC = 291,                  /* STATIC  */
+    AUTO = 292,                    /* AUTO  */
+    REGISTER = 293,                /* REGISTER  */
+    RESTRICT = 294,                /* RESTRICT  */
+    CHAR = 295,                    /* CHAR  */
+    SHORT = 296,                   /* SHORT  */
+    INT = 297,                     /* INT  */
+    LONG = 298,                    /* LONG  */
+    SIGNED = 299,                  /* SIGNED  */
+    UNSIGNED = 300,                /* UNSIGNED  */
+    FLOAT = 301,                   /* FLOAT  */
+    DOUBLE = 302,                  /* DOUBLE  */
+    CONST = 303,                   /* CONST  */
+    VOLATILE = 304,                /* VOLATILE  */
+    VOID = 305,                    /* VOID  */
+    INLINE = 306,                  /* INLINE  */
+    UBOOL = 307,                   /* UBOOL  */
+    UCOMPLEX = 308,                /* UCOMPLEX  */
+    UIMAGINARY = 309,              /* UIMAGINARY  */
+    STRUCT = 310,                  /* STRUCT  */
+    UNION = 311,                   /* UNION  */
+    ENUM = 312,                    /* ENUM  */
+    ELLIPSIS = 313,                /* ELLIPSIS  */
+    CASE = 314,                    /* CASE  */
+    DEFAULT = 315,                 /* DEFAULT  */
+    IF = 316,                      /* IF  */
+    ELSE = 317,                    /* ELSE  */
+    SWITCH = 318,                  /* SWITCH  */
+    WHILE = 319,                   /* WHILE  */
+    DO = 320,                      /* DO  */
+    FOR = 321,                     /* FOR  */
+    GOTO = 322,                    /* GOTO  */
+    CONTINUE = 323,                /* CONTINUE  */
+    BREAK = 324,                   /* BREAK  */
+    RETURN = 325,                  /* RETURN  */
+    __BUILTIN_VA_ARG = 326,        /* __BUILTIN_VA_ARG  */
+    __BUILTIN_OFFSETOF = 327,      /* __BUILTIN_OFFSETOF  */
+    __BUILTIN_TYPES_COMPATIBLE_P = 328, /* __BUILTIN_TYPES_COMPATIBLE_P  */
+    __ATTRIBUTE__ = 329,           /* __ATTRIBUTE__  */
+    __ASM__ = 330,                 /* __ASM__  */
+    PRAGMA_OTHER = 331,            /* PRAGMA_OTHER  */
+    PRAGMA_OMP = 332,              /* PRAGMA_OMP  */
+    OMP_THREADPRIVATE = 333,       /* OMP_THREADPRIVATE  */
+    OMP_PARALLEL = 334,            /* OMP_PARALLEL  */
+    OMP_SECTIONS = 335,            /* OMP_SECTIONS  */
+    OMP_NOWAIT = 336,              /* OMP_NOWAIT  */
+    OMP_ORDERED = 337,             /* OMP_ORDERED  */
+    OMP_SCHEDULE = 338,            /* OMP_SCHEDULE  */
+    OMP_STATIC = 339,              /* OMP_STATIC  */
+    OMP_DYNAMIC = 340,             /* OMP_DYNAMIC  */
+    OMP_GUIDED = 341,              /* OMP_GUIDED  */
+    OMP_RUNTIME = 342,             /* OMP_RUNTIME  */
+    OMP_AUTO = 343,                /* OMP_AUTO  */
+    OMP_SECTION = 344,             /* OMP_SECTION  */
+    OMP_AFFINITY = 345,            /* OMP_AFFINITY  */
+    OMP_SINGLE = 346,              /* OMP_SINGLE  */
+    OMP_MASTER = 347,              /* OMP_MASTER  */
+    OMP_CRITICAL = 348,            /* OMP_CRITICAL  */
+    OMP_BARRIER = 349,             /* OMP_BARRIER  */
+    OMP_ATOMIC = 350,              /* OMP_ATOMIC  */
+    OMP_FLUSH = 351,               /* OMP_FLUSH  */
+    OMP_PRIVATE = 352,             /* OMP_PRIVATE  */
+    OMP_FIRSTPRIVATE = 353,        /* OMP_FIRSTPRIVATE  */
+    OMP_LASTPRIVATE = 354,         /* OMP_LASTPRIVATE  */
+    OMP_SHARED = 355,              /* OMP_SHARED  */
+    OMP_DEFAULT = 356,             /* OMP_DEFAULT  */
+    OMP_NONE = 357,                /* OMP_NONE  */
+    OMP_REDUCTION = 358,           /* OMP_REDUCTION  */
+    OMP_COPYIN = 359,              /* OMP_COPYIN  */
+    OMP_NUMTHREADS = 360,          /* OMP_NUMTHREADS  */
+    OMP_COPYPRIVATE = 361,         /* OMP_COPYPRIVATE  */
+    OMP_FOR = 362,                 /* OMP_FOR  */
+    OMP_IF = 363,                  /* OMP_IF  */
+    OMP_TASK = 364,                /* OMP_TASK  */
+    OMP_UNTIED = 365,              /* OMP_UNTIED  */
+    OMP_TASKWAIT = 366,            /* OMP_TASKWAIT  */
+    OMP_COLLAPSE = 367,            /* OMP_COLLAPSE  */
+    OMP_FINAL = 368,               /* OMP_FINAL  */
+    OMP_MERGEABLE = 369,           /* OMP_MERGEABLE  */
+    OMP_TASKYIELD = 370,           /* OMP_TASKYIELD  */
+    OMP_READ = 371,                /* OMP_READ  */
+    OMP_WRITE = 372,               /* OMP_WRITE  */
+    OMP_CAPTURE = 373,             /* OMP_CAPTURE  */
+    OMP_UPDATE = 374,              /* OMP_UPDATE  */
+    OMP_MIN = 375,                 /* OMP_MIN  */
+    OMP_MAX = 376,                 /* OMP_MAX  */
+    OMP_PROCBIND = 377,            /* OMP_PROCBIND  */
+    OMP_CLOSE = 378,               /* OMP_CLOSE  */
+    OMP_SPREAD = 379,              /* OMP_SPREAD  */
+    OMP_SIMD = 380,                /* OMP_SIMD  */
+    OMP_INBRANCH = 381,            /* OMP_INBRANCH  */
+    OMP_NOTINBRANCH = 382,         /* OMP_NOTINBRANCH  */
+    OMP_UNIFORM = 383,             /* OMP_UNIFORM  */
+    OMP_LINEAR = 384,              /* OMP_LINEAR  */
+    OMP_ALIGNED = 385,             /* OMP_ALIGNED  */
+    OMP_SIMDLEN = 386,             /* OMP_SIMDLEN  */
+    OMP_SAFELEN = 387,             /* OMP_SAFELEN  */
+    OMP_DECLARE = 388,             /* OMP_DECLARE  */
+    OMP_TARGET = 389,              /* OMP_TARGET  */
+    OMP_TARGETDATA = 390,          /* OMP_TARGETDATA  */
+    OMP_TARGETUPDATE = 391,        /* OMP_TARGETUPDATE  */
+    OMP_DEVICE = 392,              /* OMP_DEVICE  */
+    OMP_MAP = 393,                 /* OMP_MAP  */
+    OMP_ALLOC = 394,               /* OMP_ALLOC  */
+    OMP_TO = 395,                  /* OMP_TO  */
+    OMP_FROM = 396,                /* OMP_FROM  */
+    OMP_TOFROM = 397,              /* OMP_TOFROM  */
+    OMP_END = 398,                 /* OMP_END  */
+    OMP_TEAMS = 399,               /* OMP_TEAMS  */
+    OMP_DISTRIBUTE = 400,          /* OMP_DISTRIBUTE  */
+    OMP_NUMTEAMS = 401,            /* OMP_NUMTEAMS  */
+    OMP_THREADLIMIT = 402,         /* OMP_THREADLIMIT  */
+    OMP_DISTSCHEDULE = 403,        /* OMP_DISTSCHEDULE  */
+    OMP_DEPEND = 404,              /* OMP_DEPEND  */
+    OMP_IN = 405,                  /* OMP_IN  */
+    OMP_OUT = 406,                 /* OMP_OUT  */
+    OMP_INOUT = 407,               /* OMP_INOUT  */
+    OMP_TASKGROUP = 408,           /* OMP_TASKGROUP  */
+    OMP_SEQ_CST = 409,             /* OMP_SEQ_CST  */
+    OMP_CANCEL = 410,              /* OMP_CANCEL  */
+    OMP_INITIALIZER = 411,         /* OMP_INITIALIZER  */
+    OMP_CANCELLATIONPOINT = 412,   /* OMP_CANCELLATIONPOINT  */
+    OMP_DECLARETARGET = 413,       /* OMP_DECLARETARGET  */
+    OMP_ENDDECLARETARGET = 414,    /* OMP_ENDDECLARETARGET  */
+    OMP_HINT = 415,                /* OMP_HINT  */
+    OMP_SOURCE = 416,              /* OMP_SOURCE  */
+    OMP_SINK = 417,                /* OMP_SINK  */
+    OMP_RELEASE = 418,             /* OMP_RELEASE  */
+    OMP_DELETE = 419,              /* OMP_DELETE  */
+    OMP_ALWAYS = 420,              /* OMP_ALWAYS  */
+    OMP_IS_DEVICE_PTR = 421,       /* OMP_IS_DEVICE_PTR  */
+    OMP_USE_DEVICE_PTR = 422,      /* OMP_USE_DEVICE_PTR  */
+    OMP_TARGETENTERDATA = 423,     /* OMP_TARGETENTERDATA  */
+    OMP_TARGETEXITDATA = 424,      /* OMP_TARGETEXITDATA  */
+    OMP_PRIORITY = 425,            /* OMP_PRIORITY  */
+    OMP_TASKLOOP = 426,            /* OMP_TASKLOOP  */
+    OMP_THREADS = 427,             /* OMP_THREADS  */
+    OMP_LINK = 428,                /* OMP_LINK  */
+    OMP_DEFAULTMAP = 429,          /* OMP_DEFAULTMAP  */
+    OMP_SCALAR = 430,              /* OMP_SCALAR  */
+    OMP_MONOTONIC = 431,           /* OMP_MONOTONIC  */
+    OMP_NONMONOTONIC = 432,        /* OMP_NONMONOTONIC  */
+    OMP_INREDUCTION = 433,         /* OMP_INREDUCTION  */
+    OMP_TASKREDUCTION = 434,       /* OMP_TASKREDUCTION  */
+    OMP_INSCAN = 435,              /* OMP_INSCAN  */
+    OMP_REQUIRES = 436,            /* OMP_REQUIRES  */
+    OMP_REVERSE_OFFLOAD = 437,     /* OMP_REVERSE_OFFLOAD  */
+    OMP_UNIFIED_ADDRESS = 438,     /* OMP_UNIFIED_ADDRESS  */
+    OMP_UNIFIED_SHARED_MEMORY = 439, /* OMP_UNIFIED_SHARED_MEMORY  */
+    OMP_ATOMIC_DEFAULT_MEM_ORDER = 440, /* OMP_ATOMIC_DEFAULT_MEM_ORDER  */
+    OMP_ACQ_REL = 441,             /* OMP_ACQ_REL  */
+    OMP_ACQUIRE = 442,             /* OMP_ACQUIRE  */
+    OMP_RELAXED = 443,             /* OMP_RELAXED  */
+    OMP_DYNAMIC_ALLOCATORS = 444,  /* OMP_DYNAMIC_ALLOCATORS  */
+    OMP_PRIMARY = 445,             /* OMP_PRIMARY  */
+    OMP_MASKED = 446,              /* OMP_MASKED  */
+    OMP_FILTER = 447,              /* OMP_FILTER  */
+    OMP_COMPARE = 448,             /* OMP_COMPARE  */
+    OMP_WEAK = 449,                /* OMP_WEAK  */
+    OMP_FAIL = 450,                /* OMP_FAIL  */
+    OMP_ERROR = 451,               /* OMP_ERROR  */
+    OMP_COMPILATION = 452,         /* OMP_COMPILATION  */
+    OMP_EXECUTION = 453,           /* OMP_EXECUTION  */
+    OMP_SEVERITY = 454,            /* OMP_SEVERITY  */
+    OMP_FATAL = 455,               /* OMP_FATAL  */
+    OMP_WARNING = 456,             /* OMP_WARNING  */
+    OMP_MESSAGE = 457,             /* OMP_MESSAGE  */
+    OMP_AT = 458,                  /* OMP_AT  */
+    PRAGMA_OMPIX = 459,            /* PRAGMA_OMPIX  */
+    OMPIX_TASKDEF = 460,           /* OMPIX_TASKDEF  */
+    OMPIX_TASKSYNC = 461,          /* OMPIX_TASKSYNC  */
+    OMPIX_UPONRETURN = 462,        /* OMPIX_UPONRETURN  */
+    OMPIX_ATNODE = 463,            /* OMPIX_ATNODE  */
+    OMPIX_DETACHED = 464,          /* OMPIX_DETACHED  */
+    OMPIX_ATWORKER = 465,          /* OMPIX_ATWORKER  */
+    OMPIX_TASKSCHEDULE = 466,      /* OMPIX_TASKSCHEDULE  */
+    OMPIX_STRIDE = 467,            /* OMPIX_STRIDE  */
+    OMPIX_START = 468,             /* OMPIX_START  */
+    OMPIX_SCOPE = 469,             /* OMPIX_SCOPE  */
+    OMPIX_NODES = 470,             /* OMPIX_NODES  */
+    OMPIX_WORKERS = 471,           /* OMPIX_WORKERS  */
+    OMPIX_LOCAL = 472,             /* OMPIX_LOCAL  */
+    OMPIX_GLOBAL = 473,            /* OMPIX_GLOBAL  */
+    OMPIX_HERE = 474,              /* OMPIX_HERE  */
+    OMPIX_REMOTE = 475,            /* OMPIX_REMOTE  */
+    OMPIX_HINTS = 476,             /* OMPIX_HINTS  */
+    OMPIX_TIED = 477,              /* OMPIX_TIED  */
+    OMPIX_PROCEXTERN = 478,        /* OMPIX_PROCEXTERN  */
+    OMPIX_TAG = 479,               /* OMPIX_TAG  */
+    NOELSE = 480,                  /* NOELSE  */
+    MULTIATTR = 481                /* MULTIATTR  */
   };
+  typedef enum yytokentype yytoken_kind_t;
 #endif
-/* Tokens.  */
-#define NOELSE 258
-#define ELSE 259
-#define START_SYMBOL_EXPRESSION 260
-#define START_SYMBOL_BLOCKLIST 261
-#define START_SYMBOL_TRANSUNIT 262
-#define IDENTIFIER 263
-#define TYPE_NAME 264
-#define CONSTANT 265
-#define STRING_LITERAL 266
-#define PTR_OP 267
-#define INC_OP 268
-#define DEC_OP 269
-#define LEFT_OP 270
-#define RIGHT_OP 271
-#define LE_OP 272
-#define GE_OP 273
-#define EQ_OP 274
-#define NE_OP 275
-#define AND_OP 276
-#define OR_OP 277
-#define MUL_ASSIGN 278
-#define DIV_ASSIGN 279
-#define MOD_ASSIGN 280
-#define ADD_ASSIGN 281
-#define SUB_ASSIGN 282
-#define LEFT_ASSIGN 283
-#define RIGHT_ASSIGN 284
-#define AND_ASSIGN 285
-#define XOR_ASSIGN 286
-#define OR_ASSIGN 287
-#define SIZEOF 288
-#define TYPEDEF 289
-#define EXTERN 290
-#define STATIC 291
-#define AUTO 292
-#define REGISTER 293
-#define RESTRICT 294
-#define CHAR 295
-#define SHORT 296
-#define INT 297
-#define LONG 298
-#define SIGNED 299
-#define UNSIGNED 300
-#define FLOAT 301
-#define DOUBLE 302
-#define CONST 303
-#define VOLATILE 304
-#define VOID 305
-#define INLINE 306
-#define UBOOL 307
-#define UCOMPLEX 308
-#define UIMAGINARY 309
-#define STRUCT 310
-#define UNION 311
-#define ENUM 312
-#define ELLIPSIS 313
-#define CASE 314
-#define DEFAULT 315
-#define IF 316
-#define SWITCH 317
-#define WHILE 318
-#define DO 319
-#define FOR 320
-#define GOTO 321
-#define CONTINUE 322
-#define BREAK 323
-#define RETURN 324
-#define __BUILTIN_VA_ARG 325
-#define __BUILTIN_OFFSETOF 326
-#define __BUILTIN_TYPES_COMPATIBLE_P 327
-#define __ATTRIBUTE__ 328
-#define __ASM__ 329
-#define PRAGMA_OTHER 330
-#define PRAGMA_OMP 331
-#define PRAGMA_OMP_THREADPRIVATE 332
-#define OMP_PARALLEL 333
-#define OMP_SECTIONS 334
-#define OMP_NOWAIT 335
-#define OMP_ORDERED 336
-#define OMP_SCHEDULE 337
-#define OMP_STATIC 338
-#define OMP_DYNAMIC 339
-#define OMP_GUIDED 340
-#define OMP_RUNTIME 341
-#define OMP_AUTO 342
-#define OMP_SECTION 343
-#define OMP_AFFINITY 344
-#define OMP_SINGLE 345
-#define OMP_MASTER 346
-#define OMP_CRITICAL 347
-#define OMP_BARRIER 348
-#define OMP_ATOMIC 349
-#define OMP_FLUSH 350
-#define OMP_PRIVATE 351
-#define OMP_FIRSTPRIVATE 352
-#define OMP_LASTPRIVATE 353
-#define OMP_SHARED 354
-#define OMP_DEFAULT 355
-#define OMP_NONE 356
-#define OMP_REDUCTION 357
-#define OMP_COPYIN 358
-#define OMP_NUMTHREADS 359
-#define OMP_COPYPRIVATE 360
-#define OMP_FOR 361
-#define OMP_IF 362
-#define OMP_TASK 363
-#define OMP_UNTIED 364
-#define OMP_TASKWAIT 365
-#define OMP_COLLAPSE 366
-#define OMP_FINAL 367
-#define OMP_MERGEABLE 368
-#define OMP_TASKYIELD 369
-#define OMP_READ 370
-#define OMP_WRITE 371
-#define OMP_CAPTURE 372
-#define OMP_UPDATE 373
-#define OMP_MIN 374
-#define OMP_MAX 375
-#define OMP_PROCBIND 376
-#define OMP_CLOSE 377
-#define OMP_SPREAD 378
-#define OMP_SIMD 379
-#define OMP_INBRANCH 380
-#define OMP_NOTINBRANCH 381
-#define OMP_UNIFORM 382
-#define OMP_LINEAR 383
-#define OMP_ALIGNED 384
-#define OMP_SIMDLEN 385
-#define OMP_SAFELEN 386
-#define OMP_DECLARE 387
-#define OMP_TARGET 388
-#define OMP_DATA 389
-#define OMP_DEVICE 390
-#define OMP_MAP 391
-#define OMP_ALLOC 392
-#define OMP_TO 393
-#define OMP_FROM 394
-#define OMP_TOFROM 395
-#define OMP_END 396
-#define OMP_TEAMS 397
-#define OMP_DISTRIBUTE 398
-#define OMP_NUMTEAMS 399
-#define OMP_THREADLIMIT 400
-#define OMP_DISTSCHEDULE 401
-#define OMP_DEPEND 402
-#define OMP_IN 403
-#define OMP_OUT 404
-#define OMP_INOUT 405
-#define OMP_TASKGROUP 406
-#define OMP_SEQ_CST 407
-#define OMP_CANCEL 408
-#define OMP_INITIALIZER 409
-#define PRAGMA_OMP_CANCELLATIONPOINT 410
-#define OMP_HINT 411
-#define OMP_SOURCE 412
-#define OMP_SINK 413
-#define OMP_RELEASE 414
-#define OMP_DELETE 415
-#define OMP_ALWAYS 416
-#define OMP_ENTER 417
-#define OMP_EXIT 418
-#define OMP_IS_DEVICE_PTR 419
-#define OMP_USE_DEVICE_PTR 420
-#define OMP_PRIORITY 421
-#define OMP_TASKLOOP 422
-#define OMP_THREADS 423
-#define OMP_LINK 424
-#define OMP_DEFAULTMAP 425
-#define OMP_SCALAR 426
-#define OMP_MONOTONIC 427
-#define OMP_NONMONOTONIC 428
-#define OMP_PRIMARY 429
-#define PRAGMA_OMPIX 430
-#define OMPIX_TASKDEF 431
-#define OMPIX_TASKSYNC 432
-#define OMPIX_UPONRETURN 433
-#define OMPIX_ATNODE 434
-#define OMPIX_DETACHED 435
-#define OMPIX_ATWORKER 436
-#define OMPIX_TASKSCHEDULE 437
-#define OMPIX_STRIDE 438
-#define OMPIX_START 439
-#define OMPIX_SCOPE 440
-#define OMPIX_NODES 441
-#define OMPIX_WORKERS 442
-#define OMPIX_LOCAL 443
-#define OMPIX_GLOBAL 444
-#define OMPIX_HERE 445
-#define OMPIX_REMOTE 446
-#define OMPIX_HINTS 447
-#define OMPIX_TIED 448
 
 /* Value type.  */
 #if ! defined YYSTYPE && ! defined YYSTYPE_IS_DECLARED
-
 union YYSTYPE
 {
-#line 85 "parser.y" /* yacc.c:1909  */
+#line 90 "../compiler/parser.y"
 
   char      name[2048];  /* A general string */
   int       type;        /* A general integer */
@@ -452,14 +302,15 @@ union YYSTYPE
   ompclause ocla;        /* An OpenMP clause */
   omparrdim oasd;        /* An array section dimension/slice */
   ompxli    oxli;        /* OpenMP extended list items (ids/array secitons) */
+  intvec_t  ivec;        /* integer vector */
 
   oxcon     xcon;        /* OMPi extensions */
   oxdir     xdir;
   oxclause  xcla;
 
-#line 461 "parser.h" /* yacc.c:1909  */
-};
+#line 312 "compiler/parser.h"
 
+};
 typedef union YYSTYPE YYSTYPE;
 # define YYSTYPE_IS_TRIVIAL 1
 # define YYSTYPE_IS_DECLARED 1
@@ -470,4 +321,4 @@ extern YYSTYPE yylval;
 
 int yyparse (void);
 
-#endif /* !YY_YY_PARSER_H_INCLUDED  */
+#endif /* !YY_YY_COMPILER_PARSER_H_INCLUDED  */

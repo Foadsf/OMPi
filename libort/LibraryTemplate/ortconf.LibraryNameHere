@@ -1,0 +1,45 @@
+#
+#    OMPi OpenMP Compiler
+#    == Copyright since 2001 the OMPi Team
+#    == Dept. of Computer Science & Engineering, University of Ioannina
+#
+#    This file is part of OMPi.
+#
+#    OMPi is free software; you can redistribute it and/or modify
+#    it under the terms of the GNU General Public License as published by
+#    the Free Software Foundation; either version 2 of the License, or
+#    (at your option) any later version.
+#
+#    OMPi is distributed in the hope that it will be useful,
+#    but WITHOUT ANY WARRANTY; without even the implied warranty of
+#    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#    GNU General Public License for more details.
+#
+#    You should have received a copy of the GNU General Public License
+#    along with OMPi; if not, write to the Free Software
+#    Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+#
+
+### Configuration file for the "XXX" OMPi runtime library.
+
+#--- Library info (shown to end user)
+ORTINFO = SOME LIBRARY DESCRIPTION HERE
+
+#--- Preprocessor flags to be used when building user programs with this library
+CPPFLAGS = -D_REENTRANT
+
+#--- Compiler flags to be used when building user programs with this library
+# Use -DOMPI_MAIN=LIB if EElib provides the main() function
+# Use -DOMPI_MEMMODEL=THR if EElib provides threads (default)
+#     -DOMPI_MEMMODEL=PROC if EElib provides processes 
+#     -DOMPI_MEMODEL=PROC+THR if EElib provides processes which also
+#      generate threads.
+#CFLAGS = 
+
+#--- Linker flags to be used when building user programs with this library
+#LDFLAGS = 
+
+#--- If the programs created by the library need a different compiler than
+#--- the one used to build the OMPi compiler change the following lines
+#CC  = 
+#CPP =

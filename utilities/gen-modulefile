@@ -1,0 +1,7 @@
+#!/bin/sh
+#
+# Creates worker module file for OMPi configuration
+
+workeraddr=$1
+shift
+echo $@ > .ompi_configured_modules_$workeraddr

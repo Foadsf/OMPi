@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_task.h -- too big a transformation to be part off ast_xfrom */
@@ -26,8 +26,19 @@
 #define __X_TASK_H__
 
 #include "ast.h"
+#include "outline.h"
 #include "ompi.h"
 
-extern void xform_task(aststmt *t, taskopt_e opt);
+#define DEPARRAY "_deps"
+
+extern vartype_t xt_implicitDefault(setelem(vars) s, void *arg);
+extern aststmt xt_assemble_deps(ompcon t, int *nin, int *nout, int *ninout);
+extern aststmt gencode_noopt(astexpr ifexpr, astexpr finalexpr, bool mergeable,
+                      bool hasdeps, aststmt body, outcome_t *op);
+extern aststmt gencode_fast(astexpr ifexpr, astexpr finalexpr, bool mergeable,
+                      bool hasdeps, aststmt body, outcome_t *op);
+
+extern void xform_task(aststmt *t);
+extern void xform_taskgroup(aststmt *t);
 
 #endif

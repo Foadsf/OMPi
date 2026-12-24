@@ -1,0 +1,68 @@
+/*
+  OMPi OpenMP Compiler
+  == Copyright since 2001 the OMPi Team
+  == Dept. of Computer Science & Engineering, University of Ioannina
+
+  This file is part of OMPi.
+
+  OMPi is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  OMPi is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with OMPi; if not, write to the Free Software
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+*/
+
+/* locks.comp
+ * This is the device-side part of the module.
+ * It is to be appended to a compute shader as-is.
+ */
+
+/* Do not delete the following comment */
+/* <libdevpart.comp> */
+
+#define _vulkan_set_lock_roundrobin(lock)\
+    do {\
+        uint _nthreads = omp_get_num_threads();\
+        uint _start    = (lock) % _nthreads;\
+        for (uint _i = 0; _i < _nthreads; ++_i) {\
+            uint _turn = (_start + _i) % _nthreads;\
+            barrier();\
+            if (omp_get_thread_num() == _turn)\
+			{\
+
+#define _vulkan_unset_lock_roundrobin(lock)\
+            }\
+        }\
+        barrier();\
+        if (omp_get_thread_num() == 0) {\
+            uint _nthreads2 = omp_get_num_threads();\
+            lock = ((lock) + 1) % _nthreads2;\
+        }\
+        barrier();\
+    } while (false)
+
+#define _vulkan_set_lock_generic(cl)\
+	{\
+		uint __spin = 1u;\
+		while (__spin != 0u) {\
+			if (atomicCompSwap(cl, 0u, 1u) == 0u) {\
+				memoryBarrierShared();
+
+#define _vulkan_unset_lock_generic(cl)\
+				memoryBarrierShared();\
+				atomicExchange(cl, 0u);\
+				__spin = 0u;\
+			}\
+		}\
+	}
+
+#define _vulkan_set_lock _vulkan_set_lock_generic
+#define _vulkan_unset_lock _vulkan_unset_lock_generic

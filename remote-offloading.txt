@@ -1,0 +1,4 @@
+[binaries]
+c = 'mpicc'
+c_args = ['-flto=auto']
+link_args = ['-rdynamic']

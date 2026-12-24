@@ -18,7 +18,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* parser.y */
@@ -44,14 +44,16 @@
 #include "ompi.h"
 #include "ast.h"
 #include "symtab.h"
+#include "codetargs.h"
 #include "ast_free.h"
 #include "ast_copy.h"
 #include "ast_vars.h"
 #include "ast_print.h"
-#include "x_arith.h"
+#include "ast_arith.h"
 #include "x_clauses.h"
 #include "str.h"
 
+void    check_for_unknown_identifier(astexpr e);
 void    check_uknown_var(char *name);
 void    parse_error(int exitvalue, char *format, ...);
 void    parse_warning(char *format, ...);
@@ -59,9 +61,11 @@ void    yyerror(const char *s);
 void    check_for_main_and_declare(astspec s, astdecl d);
 void    add_declaration_links(astspec s, astdecl d);
 astdecl fix_known_typename(astspec s);
-void    check_schedule(ompclsubt_e sched, ompclmod_e mod);
+void    check_schedule(ompclsubt_e sched, intvec_t mods);
 char    *strdupcat(char *first, char *second, int freethem);
-
+int     mk_dirname_modifier(char *dirname);
+int     check_data_reduction_modifiers(intvec_t v);
+int     check_map_clause_modifiers(intvec_t);
 
 aststmt pastree = NULL;       /* The generated AST */
 aststmt pastree_stmt = NULL;  /* For when parsing statment strings */
@@ -69,6 +73,7 @@ astexpr pastree_expr = NULL;  /* For when parsing expression strings */
 int     checkDecls = 1;       /* 0 when scanning strings (no context check) */
 int     tempsave;
 int     isTypedef  = 0;       /* To keep track of typedefs */
+int     suDepth = 0;   /* To tell appart struct/union decls from their fields */
 
 char    *parsingstring;       /* For error reporting when parsing string */
 
@@ -97,18 +102,16 @@ int     errorOnReturn = 0;
   ompclause ocla;        /* An OpenMP clause */
   omparrdim oasd;        /* An array section dimension/slice */
   ompxli    oxli;        /* OpenMP extended list items (ids/array secitons) */
+  intvec_t  ivec;        /* integer vector */
 
   oxcon     xcon;        /* OMPi extensions */
   oxdir     xdir;
   oxclause  xcla;
 }
 
-/* %error-verbose is deprecated */
+//%expect 1       /* This is a S/R conflict due to optional attributes... */
+//%error-verbose  /* deprecated */
 //%define parse.error verbose
-
-/* expect 2 shift/reduce & 1 reduce/reduce */
-/* %expect 2 */
-%right NOELSE ELSE  /* Right assoc. to fix if-then-else shift/reduce conflict */
 
 /* Start-symbol tokens (trick from bison manual) */
 %token START_SYMBOL_EXPRESSION START_SYMBOL_BLOCKLIST START_SYMBOL_TRANSUNIT
@@ -119,7 +122,7 @@ int     errorOnReturn = 0;
 %token <name> PTR_OP INC_OP DEC_OP LEFT_OP RIGHT_OP LE_OP GE_OP EQ_OP NE_OP
 %token <name> AND_OP OR_OP MUL_ASSIGN DIV_ASSIGN MOD_ASSIGN ADD_ASSIGN
 %token <name> SUB_ASSIGN LEFT_ASSIGN RIGHT_ASSIGN AND_ASSIGN
-%token <name> XOR_ASSIGN OR_ASSIGN SIZEOF
+%token <name> XOR_ASSIGN OR_ASSIGN SIZEOF ALIGNOF TYPEOF
 
 %token <name> TYPEDEF EXTERN STATIC AUTO REGISTER RESTRICT
 %token <name> CHAR SHORT INT LONG SIGNED UNSIGNED FLOAT DOUBLE
@@ -135,7 +138,7 @@ int     errorOnReturn = 0;
               __ATTRIBUTE__ __ASM__ PRAGMA_OTHER
 
 /* OpenMP tokens */
-%token <name> PRAGMA_OMP PRAGMA_OMP_THREADPRIVATE OMP_PARALLEL OMP_SECTIONS
+%token <name> PRAGMA_OMP OMP_THREADPRIVATE OMP_PARALLEL OMP_SECTIONS
 %token <name> OMP_NOWAIT OMP_ORDERED OMP_SCHEDULE OMP_STATIC OMP_DYNAMIC
 %token <name> OMP_GUIDED OMP_RUNTIME OMP_AUTO OMP_SECTION OMP_AFFINITY
 %token <name> OMP_SINGLE OMP_MASTER OMP_CRITICAL OMP_BARRIER OMP_ATOMIC
@@ -150,19 +153,30 @@ int     errorOnReturn = 0;
        /* added @ OpenMP 4.0 */
 %token <name> OMP_PROCBIND OMP_CLOSE OMP_SPREAD OMP_SIMD OMP_INBRANCH
 %token <name> OMP_NOTINBRANCH OMP_UNIFORM OMP_LINEAR OMP_ALIGNED OMP_SIMDLEN
-%token <name> OMP_SAFELEN OMP_DECLARE OMP_TARGET OMP_DATA OMP_DEVICE OMP_MAP
+%token <name> OMP_SAFELEN OMP_DECLARE OMP_TARGET OMP_TARGETDATA 
+%token <name> OMP_TARGETUPDATE OMP_DEVICE OMP_MAP
 %token <name> OMP_ALLOC OMP_TO OMP_FROM OMP_TOFROM OMP_END OMP_TEAMS
 %token <name> OMP_DISTRIBUTE OMP_NUMTEAMS OMP_THREADLIMIT OMP_DISTSCHEDULE
 %token <name> OMP_DEPEND OMP_IN OMP_OUT OMP_INOUT OMP_TASKGROUP OMP_SEQ_CST
-%token <name> OMP_CANCEL OMP_INITIALIZER PRAGMA_OMP_CANCELLATIONPOINT
+%token <name> OMP_CANCEL OMP_INITIALIZER OMP_CANCELLATIONPOINT
+%token <name> OMP_DECLARETARGET OMP_ENDDECLARETARGET
        /* added @ OpenMP 4.5 */
 %token <name> OMP_HINT OMP_SOURCE OMP_SINK OMP_RELEASE OMP_DELETE OMP_ALWAYS
-%token <name> OMP_ENTER OMP_EXIT OMP_IS_DEVICE_PTR OMP_USE_DEVICE_PTR
-%token <name> OMP_PRIORITY OMP_TASKLOOP OMP_THREADS OMP_LINK OMP_DEFAULTMAP
-%token <name> OMP_SCALAR OMP_MONOTONIC OMP_NONMONOTONIC
-       /* added @ OpenMP 5.1 */
-%token <name> OMP_PRIMARY
+%token <name> OMP_IS_DEVICE_PTR OMP_USE_DEVICE_PTR OMP_TARGETENTERDATA
+%token <name> OMP_TARGETEXITDATA OMP_PRIORITY OMP_TASKLOOP OMP_THREADS OMP_LINK
+%token <name> OMP_DEFAULTMAP OMP_SCALAR OMP_MONOTONIC OMP_NONMONOTONIC
+       /* added @ OpenMP 5.0 */
+%token <name> OMP_INREDUCTION OMP_TASKREDUCTION OMP_INSCAN OMP_REQUIRES 
+%token <name> OMP_REVERSE_OFFLOAD OMP_UNIFIED_ADDRESS OMP_UNIFIED_SHARED_MEMORY
+%token <name> OMP_ATOMIC_DEFAULT_MEM_ORDER OMP_ACQ_REL OMP_ACQUIRE OMP_RELAXED 
+%token <name> OMP_DYNAMIC_ALLOCATORS
+       /* added @ OpenMP 5.1 */	
+%token <name> OMP_PRIMARY OMP_MASKED OMP_FILTER OMP_COMPARE OMP_WEAK OMP_FAIL
+%token <name> OMP_ERROR OMP_COMPILATION OMP_EXECUTION OMP_SEVERITY OMP_FATAL 
+%token <name> OMP_WARNING OMP_MESSAGE OMP_AT
 
+/* new-directive.sh:tokens */
+/* new-clause.sh:tokens */
 
 /* C non-terminals */
 %type <symb>   enumeration_constant
@@ -207,6 +221,8 @@ int     errorOnReturn = 0;
 %type <spec>   type_qualifier
 %type <spec>   function_specifier
 %type <decl>   declarator
+%type <decl>   declarator_and_maybe_attributes
+%type <decl>   declarator_and_maybe_attributes_asm
 %type <decl>   direct_declarator
 %type <spec>   pointer
 %type <spec>   type_qualifier_list
@@ -252,12 +268,10 @@ int     errorOnReturn = 0;
 %type <spec>   asm_qualifiers
 %type <stmt>   asm_stmtrest
 %type <stmt>   asm_statement
+%type <spec>   asm_asmname
 %type <spec>   attribute_optseq
 %type <spec>   attribute_seq
 %type <spec>   attribute
-%type <string> attribute_name_list
-%type <string> attribute_name
-%type <string> attr_name
 
 /* OpenMP non-terminals */
 %type <ocon>   openmp_construct
@@ -301,7 +315,6 @@ int     errorOnReturn = 0;
 %type <odir>   barrier_directive
 %type <ocon>   atomic_construct
 %type <odir>   atomic_directive
-%type <ocla>   atomic_clause_opt
 %type <odir>   flush_directive
 %type <decl>   flush_vars
 %type <ocon>   ordered_construct
@@ -310,6 +323,11 @@ int     errorOnReturn = 0;
 %type <ocla>   procbind_clause
 %type <decl>   variable_list
 %type <decl>   thrprv_variable_list
+%type <ocla>   num_threads_clause
+%type <ocla>   copyin_clause
+%type <ocla>   nowait_clause
+%type <ocla>   ordered_clause
+%type <ocla>   schedule_clause
     /* added @ OpenMP V3.0 */
 %type <ocon>   task_construct
 %type <odir>   task_directive
@@ -324,6 +342,9 @@ int     errorOnReturn = 0;
 %type <ocla>   data_privatization_out_clause
 %type <ocla>   data_sharing_clause
 %type <ocla>   data_reduction_clause
+    /* added @ OpenMP V3.1 */
+%type <ocla>   atomic_clause_optseq
+%type <ocla>   atomic_clause
     /* added @ OpenMP V4.0 */
 %type <stmt>   declaration_definition
 %type <stmt>   function_statement
@@ -334,6 +355,7 @@ int     errorOnReturn = 0;
 %type <ocla>   simd_clause
 %type <ocla>   unique_simd_clause
 %type <ocon>   declare_simd_construct
+%type <ocla>   seq_cst_clause
 //TODO declare_simd_directive_seq
 %type <odir>   declare_simd_directive
 %type <ocla>   declare_simd_clause_optseq
@@ -342,6 +364,7 @@ int     errorOnReturn = 0;
 %type <odir>   for_simd_directive
 %type <ocla>   for_simd_clause_optseq
 %type <ocla>   for_simd_clause
+%type <ocla>   safelen_clause
 %type <ocon>   parallel_for_simd_construct
 %type <odir>   parallel_for_simd_directive
 %type <ocla>   parallel_for_simd_clause_optseq
@@ -368,6 +391,8 @@ int     errorOnReturn = 0;
 %type <ocla>   teams_clause_optseq
 %type <ocla>   teams_clause
 %type <ocla>   unique_teams_clause
+%type <ocla>   numteams_args
+%type <ocla>   thread_limit_clause
 %type <ocon>   distribute_construct
 %type <odir>   distribute_directive
 %type <ocla>   distribute_clause_optseq
@@ -389,6 +414,14 @@ int     errorOnReturn = 0;
 %type <odir>   target_teams_directive
 %type <ocla>   target_teams_clause_optseq
 %type <ocla>   target_teams_clause
+%type <ocon>   target_parallel_construct
+%type <odir>   target_parallel_directive
+%type <ocla>   target_parallel_clause_optseq
+%type <ocla>   target_parallel_clause
+%type <ocon>   target_parallel_for_construct
+%type <ocla>   target_parallel_for_clause_optseq
+%type <odir>   target_parallel_for_directive
+%type <ocla>   target_parallel_for_clause
 %type <ocon>   teams_distribute_construct
 %type <odir>   teams_distribute_directive
 %type <ocla>   teams_distribute_clause_optseq
@@ -430,10 +463,11 @@ int     errorOnReturn = 0;
 %type <ocon>   declare_target_construct
 %type <odir>   declare_target_directive
 %type <odir>   end_declare_target_directive
+%type <ocla>   to_clause
+%type <ocla>   from_clause
 %type <type>   dependence_type
 %type <ocon>   taskgroup_construct
 %type <odir>   taskgroup_directive
-%type <ocla>   seq_cst_clause_opt
 %type <odir>   cancel_directive
 %type <odir>   cancellation_point_directive
 %type <ocla>   construct_type_clause
@@ -447,6 +481,7 @@ int     errorOnReturn = 0;
 %type <oxli>   varid_or_array_section
 %type <oasd>   array_section_slice_list
 %type <oasd>   array_section_slice
+%type <type>   procbind_policy
     /* added @ OpenMP V4.5 */
 %type <odir>   ordered_directive_standalone
 %type <oxli>   funcname_variable_array_section_list
@@ -454,6 +489,8 @@ int     errorOnReturn = 0;
 %type <odir>   declare_target_directive_v45
 %type <ocla>   declare_target_clause_optseq
 %type <ocla>   unique_declare_target_clause
+%type <ocla>   decltarg_to_clause_args
+%type <ocla>   link_clause_args
 %type <odir>   target_enter_data_directive
 %type <ocla>   target_enter_data_clause_seq
 %type <ocla>   target_enter_data_clause
@@ -463,31 +500,73 @@ int     errorOnReturn = 0;
 %type <ocla>   defaultmap_clause
 %type <ocla>   use_device_ptr_clause
 %type <ocla>   is_device_ptr_clause
-%type <type>   if_related_construct
 %type <ocla>   hint_clause
 %type <ocla>   ordered_clause_optseq_full
 %type <ocla>   ordered_clause_type_full
 %type <ocla>   ordered_clause_optseq_standalone
 %type <ocla>   ordered_clause_depend_sink
 %type <type>   schedule_mod
+%type <ivec>   schedule_mod_seq
 %type <expr>   sink_vec
 %type <expr>   sink_vec_elem
-
+%type <ivec>   map_modifier_seq
+%type <ocla>   release_clause
+    /* added @ OpenMP V5.0 */
+%type <ocla>   inreduction_clause
+%type <ocla>   taskreduction_clause
+%type <ocla>   taskgroup_clause_optseq
+%type <ivec>   data_reduction_modifier_seq
+%type <type>   data_reduction_modifier
+%type <odir>   requires_directive
+%type <ocla>   requires_clause_optseq
+%type <ocla>   unique_requires_clause
+%type <ocla>   atomic_default_mem_order_clause
+%type <ocla>   memory_order_clause
+%type <ocla>   acq_rel_clause
+%type <ocla>   acquire_clause
+%type <ocla>   relaxed_clause
+%type <ocla>   reverse_offload_clause
+%type <ocla>   unified_address_clause
+%type <ocla>   unified_shared_memory_clause
+%type <ocla>   dynamic_allocators_clause
+%type <type>   defmemorder_type
+    /* added @ OpenMP V5.1 */
+%type <odir>   error_directive
+%type <ocon>   masked_construct
+%type <odir>   masked_directive
+%type <ocla>   masked_clause_opt
+%type <ocla>   filter_clause
+%type <ocla>   error_clause_seq
+%type <ocla>   error_clause
+%type <ocla>   at_clause
+%type <ocla>   severity_clause
+%type <ocla>   message_clause
+%type <type>   at_action
+%type <type>   severity_level
+%type <type>   fail_memmodel
+    /* added @ OpenMP V5.2 */
+%type <type>   dirname_modifier
+%type <type>   dirname_modifier_opt
+%type <expr>   paren_dirnamemod_and_expr /* tricks to handle modifiers */
+%type <expr>   paren_dirnamemod_and_optexpr
+%type <ocla>   paren_dirnamemod_and_varlist
+%type <ocla>   paren_dirnamemod_and_xlist
+%type <type>	 paren_dirnamemod_maybe
+    /*
+clause := clause-name | clause-name( clause-argument-specification )
+clause-argument-specification := clause-argument-list | 
+                                 modifier-specification-list : clause-argument-list |
+                                 clause-argument-list : modifier-specification-list
+clause-argument-list := argument-name [, argument-name [, ...]]
+modifier-specification-list := modifier-name [, modifier-name [, ...]] 
+    */
+/* new-directive.sh:types */
+/* new-clause.sh:types */
 /* TODO
 %type <ocon>   taskloop_construct
 %type <odir>   taskloop_directive
 %type <ocon>   taskloop_simd_construct
 %type <odir>   taskloop_simd_directive
-
-%type <ocon>   target_parallel_construct
-%type <ocla>   target_parallel_clause_optseq
-%type <odir>   target_parallel_directive
-%type <ocla>   target_parallel_clause
-
-%type <ocon>   target_parallel_for_construct
-%type <ocla>   target_parallel_for_clause_optseq
-%type <odir>   target_parallel_for_directive
-%type <ocla>   target_parallel_for_clause
 
 %type <ocon>   target_parallel_for_simd_construct
 %type <ocla>   target_parallel_for_simd_clause_optseq
@@ -510,7 +589,8 @@ int     errorOnReturn = 0;
 %token <name> OMPIX_ATWORKER OMPIX_TASKSCHEDULE OMPIX_STRIDE OMPIX_START
 %token <name> OMPIX_SCOPE OMPIX_NODES OMPIX_WORKERS OMPIX_LOCAL OMPIX_GLOBAL
 %token <name> OMPIX_HERE OMPIX_REMOTE OMPIX_HINTS
-%token <name> OMPIX_TIED
+%token <name> OMPIX_TIED OMPIX_PROCEXTERN
+%token <name> OMPIX_TAG
 
 /* Non-terminals */
 %type <xcon>   ompix_construct
@@ -530,6 +610,16 @@ int     errorOnReturn = 0;
 %type <xcla>   ox_taskschedule_clause_optseq
 %type <xcla>   ox_taskschedule_clause
 %type <type>   ox_scope_spec
+%type <xcon>   ox_procextern_construct
+%type <xdir>   ox_procextern_directive
+%type <decl>   extern_variable_list
+%type <xcon>   ox_tag_construct
+%type <xdir>   ox_tag_directive
+%type <xcla>   ox_tag_clause
+%type <ocla>   tag_clause
+
+%right NOELSE ELSE  /* Right assoc. to fix if-then-else shift/reduce conflict */
+%right __ATTRIBUTE__ MULTIATTR   /* Fix a similar conflict with attribute seq */
 
 %%
 
@@ -612,23 +702,20 @@ primary_expression:
     {
       symbol  id = Symbol($1);
       stentry e;
-      bool    chflag = false;
-
-      if (checkDecls)
-      {
-        check_uknown_var($1);
-        /* The parser constructs the original AST; this is the only
-         * place it doesn't (actually there is one more place, when replacing
-         * the "main" function): threadprivate variables are replaced on the
-         * fly by pointers. This makes the job of later stages much smoother,
-         * but the produced AST is semantically incorrect.
-         */
-        if ((e = symtab_get(stab, id, IDNAME)) != NULL) /* could be enum name */
-          if (istp(e) && threadmode)
-            chflag = true;
-      }
-      $$ = chflag ? Parenthesis(Deref(Identifier(id)))
-                  : Identifier(id);
+      
+      /* The parser constructs the original AST; this is the only
+       * place it doesn't (actually there is one more place, when replacing
+       * the "main" function): threadprivate variables are replaced on the
+       * fly by pointers. This makes the job of later stages much smoother,
+       * but the produced AST is semantically incorrect.
+       *
+       * FIXME: handle threadprivate variables better
+       */
+      if (checkDecls && ((e = symtab_get(stab, id, IDNAME)) != NULL) 
+                     && istp(e) && threadmode)
+        $$ = Parenthesis(Deref(Identifier(id)));
+      else
+        $$ = Identifier(id);
     }
   | CONSTANT
     {
@@ -640,43 +727,53 @@ primary_expression:
     }
   | '(' expression ')'
     {
-      $$ = Parenthesis($2);
+      if ($2->type == IDENT || $2->type == CONSTVAL || $2->type == STRING)
+        $$ = $2;   /* simplify */
+      else
+        $$ = Parenthesis($2);
     }
 ;
 
+/* An expression of the type x() reduces as
+ *     postfix_expression -> primary_expression -> IDENTIFIER
+ *     postfix_expression -> postfix_expressions '(' ... ')'
+ * Thus x is seen as an IDENTIFIER before we get a chance to recognize it as 
+ * a function call; consequently if x() is an unknown function, we get an 
+ * "unknown identifier" error, although it would be perfectly legal to call
+ * an undelcared function in C.
+ * To solve this problem, IDENTIFIER does *not* check for unknown symbols;
+ * the resolution is done later, at the postfix rules. In there we check 
+ * for unknown identifiers when needed; also we take care of unwrapping
+ * parentheses, so that ((((IDENTIFIER)))) is correctly recognized.
+ * 
+ * A cleaner but heavier solution would be to walk the AST after it is 
+ * fully constructed, checking for unknown identifiers.
+ */
 /*  ISO/IEC 9899:1999 6.5.2 */
 postfix_expression:
     primary_expression
     {
+      /* It may be a simple identifier but don't check at this point */
       $$ = $1;
     }
   | postfix_expression '[' expression ']'
     {
+      check_for_unknown_identifier($1);
       $$ = ArrayIndex($1, $3);
     }
-  /* The following rule was added so that calling undeclared functions
-   * does not result in "unknown identifier" messages (it was matched by
-   * the IDENTIFIER rule in primary_expression.
-   * It accounts for 2 shift/reduce conflicts.
-   * (VVD)
-   */
-  | IDENTIFIER '(' argument_expression_list ')'
+  | postfix_expression '(' argument_expression_list ')' 
     {
-      /* Catch calls to "main()" (unlikely but possible) */
-      $$ = strcmp($1, "main") ?
-             FunctionCall(IdentName($1), $3) :
-             FunctionCall(IdentName(MAIN_NEWNAME), $3);
-    }
-  | postfix_expression '(' argument_expression_list ')'
-    {
+      /* Don't check; allow for unknown function calls */
       $$ = FunctionCall($1, $3);
     }
   | postfix_expression '.' IDENTIFIER
     {
+      check_for_unknown_identifier($1);
       $$ = DotField($1, Symbol($3));
     }
   | postfix_expression PTR_OP IDENTIFIER
     {
+      check_for_unknown_identifier($1);
       $$ = PtrField($1, Symbol($3));
     }
     /* The next two are artificial rules, to cover the cases where
@@ -686,18 +783,22 @@ postfix_expression:
      */
   | postfix_expression '.' typedef_name
     {
+      check_for_unknown_identifier($1);
       $$ = DotField($1, $3);
     }
   | postfix_expression PTR_OP typedef_name
     {
+      check_for_unknown_identifier($1);
       $$ = PtrField($1, $3);
     }
   | postfix_expression INC_OP
     {
+      check_for_unknown_identifier($1);
       $$ = PostOperator($1, UOP_inc);
     }
   | postfix_expression DEC_OP
     {
+      check_for_unknown_identifier($1);
       $$ = PostOperator($1, UOP_dec);
     }
   | '(' type_name ')' '{' initializer_list '}'
@@ -716,10 +817,7 @@ argument_expression_list:
     {
       $$ = NULL;
     }
-  | assignment_expression
-    {
-      $$ = $1;
-    }
+  | assignment_expression { $$ = $1; }
   | argument_expression_list ',' assignment_expression
     {
       $$ = CommaList($1, $3);
@@ -728,9 +826,10 @@ argument_expression_list:
 
 /*  ISO/IEC 9899:1999 6.5.3 */
 unary_expression:
-    postfix_expression
-    {
-      $$ = $1;
+    postfix_expression 
+    { 
+      check_for_unknown_identifier($1);
+      $$ = $1; 
     }
   | INC_OP unary_expression
     {
@@ -754,6 +853,10 @@ unary_expression:
   | SIZEOF '(' type_name ')'
     {
       $$ = Sizeoftype($3);
+    }
+  | ALIGNOF '(' type_name ')'
+    {
+      $$ = Alignoftype($3);
     }
   /* The following are hacks to let some functions accept an
    * argument that is a type, not an expression. The "TypeTrick"
@@ -807,10 +910,7 @@ unary_operator:
 
 /*  ISO/IEC 9899:1999 6.5.4 */
 cast_expression:
-    unary_expression
-    {
-      $$ = $1;
-    }
+    unary_expression { $$ = $1; }
   | '(' type_name ')' cast_expression
     {
       $$ = CastedExpr($2, $4);
@@ -819,10 +919,7 @@ cast_expression:
 
 /*  ISO/IEC 9899:1999 6.5.5 */
 multiplicative_expression:
-    cast_expression
-    {
-      $$ = $1;
-    }
+    cast_expression { $$ = $1; }
   | multiplicative_expression '*' cast_expression
     {
       $$ = BinaryOperator(BOP_mul, $1, $3);
@@ -839,10 +936,7 @@ multiplicative_expression:
 
 /*  ISO/IEC 9899:1999 6.5.6 */
 additive_expression:
-    multiplicative_expression
-    {
-      $$ = $1;
-    }
+    multiplicative_expression { $$ = $1; }
   | additive_expression '+' multiplicative_expression
     {
       $$ = BinaryOperator(BOP_add, $1, $3);
@@ -855,10 +949,7 @@ additive_expression:
 
 /*  ISO/IEC 9899:1999 6.5.7 */
 shift_expression:
-    additive_expression
-    {
-      $$ = $1;
-    }
+    additive_expression { $$ = $1; }
   | shift_expression LEFT_OP additive_expression
     {
       $$ = BinaryOperator(BOP_shl, $1, $3);
@@ -871,10 +962,7 @@ shift_expression:
 
 /*  ISO/IEC 9899:1999 6.5.8 */
 relational_expression:
-    shift_expression
-    {
-      $$ = $1;
-    }
+    shift_expression { $$ = $1; }
   | relational_expression '<' shift_expression
     {
       $$ = BinaryOperator(BOP_lt, $1, $3);
@@ -895,10 +983,7 @@ relational_expression:
 
 /*  ISO/IEC 9899:1999 6.5.9 */
 equality_expression:
-    relational_expression
-    {
-      $$ = $1;
-    }
+    relational_expression { $$ = $1; }
   | equality_expression EQ_OP relational_expression
     {
       $$ = BinaryOperator(BOP_eqeq, $1, $3);
@@ -911,10 +996,7 @@ equality_expression:
 
 /*  ISO/IEC 9899:1999 6.5.10 */
 AND_expression:
-    equality_expression
-    {
-      $$ = $1;
-    }
+    equality_expression { $$ = $1; }
   | AND_expression '&' equality_expression
     {
       $$ = BinaryOperator(BOP_band, $1, $3);
@@ -923,10 +1005,7 @@ AND_expression:
 
 /*  ISO/IEC 9899:1999 6.5.11 */
 exclusive_OR_expression:
-    AND_expression
-    {
-      $$ = $1;
-    }
+    AND_expression { $$ = $1; }
   | exclusive_OR_expression '^' AND_expression
     {
       $$ = BinaryOperator(BOP_xor, $1, $3);
@@ -935,10 +1014,7 @@ exclusive_OR_expression:
 
 /*  ISO/IEC 9899:1999 6.5.12 */
 inclusive_OR_expression:
-    exclusive_OR_expression
-    {
-      $$ = $1;
-    }
+    exclusive_OR_expression { $$ = $1; }
   | inclusive_OR_expression '|' exclusive_OR_expression
     {
       $$ = BinaryOperator(BOP_bor, $1, $3);
@@ -947,10 +1023,7 @@ inclusive_OR_expression:
 
 /*  ISO/IEC 9899:1999 6.5.13 */
 logical_AND_expression:
-    inclusive_OR_expression
-    {
-      $$ = $1;
-    }
+    inclusive_OR_expression { $$ = $1; }
   | logical_AND_expression AND_OP inclusive_OR_expression
     {
       $$ = BinaryOperator(BOP_land, $1, $3);
@@ -959,10 +1032,7 @@ logical_AND_expression:
 
 /*  ISO/IEC 9899:1999 6.5.14 */
 logical_OR_expression:
-    logical_AND_expression
-    {
-      $$ = $1;
-    }
+    logical_AND_expression { $$ = $1; }
   | logical_OR_expression OR_OP logical_AND_expression
     {
       $$ = BinaryOperator(BOP_lor, $1, $3);
@@ -971,10 +1041,7 @@ logical_OR_expression:
 
 /*  ISO/IEC 9899:1999 6.5.15 */
 conditional_expression:
-    logical_OR_expression
-    {
-      $$ = $1;
-    }
+    logical_OR_expression { $$ = $1; }
   | logical_OR_expression '?' expression ':' conditional_expression
     {
       $$ = ConditionalExpr($1, $3, $5);
@@ -983,10 +1050,7 @@ conditional_expression:
 
 /*  ISO/IEC 9899:1999 6.5.16 */
 assignment_expression:
-    conditional_expression
-    {
-      $$ = $1;
-    }
+    conditional_expression { $$ = $1; }
   | unary_expression assignment_operator assignment_expression
     {
       $$ = Assignment($1, $2, $3);
@@ -1043,10 +1107,7 @@ assignment_operator:
 
 /*  ISO/IEC 9899:1999 6.5.17 */
 expression:
-    assignment_expression
-    {
-      $$ = $1;
-    }
+    assignment_expression { $$ = $1; }
   | expression ',' assignment_expression
     {
       $$ = CommaList($1, $3);
@@ -1055,10 +1116,7 @@ expression:
 
 /*  ISO/IEC 9899:1999 6.6 */
 constant_expression:
-    conditional_expression
-    {
-      $$ = $1;
-    }
+    conditional_expression { $$ = $1; }
 ;
 
 
@@ -1108,38 +1166,31 @@ declaration:
     {
       //$$ = OmpStmt(OmpConstruct(DCTHREADPRIVATE, $1, NULL)); TODO
     }
+  | /* OpenMP v5.0 2.4 page 60 */
+    requires_directive
+    {
+      $$ = OmpStmt(OmpConstruct(DCREQUIRES, $1, NULL));
+    }
 ;
 
 /* ISO/IEC 9899:1999 6.7 */
 declaration_specifiers:
-    storage_class_specifier
-    {
-      $$ = $1;
-    }
+    storage_class_specifier { $$ = $1; }
   | storage_class_specifier declaration_specifiers
     {
       $$ = Speclist_right($1, $2);
     }
-  | type_specifier
-    {
-      $$ = $1;
-    }
+  | type_specifier { $$ = $1; }
   | type_specifier declaration_specifiers
     {
       $$ = Speclist_right($1, $2);
     }
-  | type_qualifier
-    {
-      $$ = $1;
-    }
+  | type_qualifier { $$ = $1; }
   | type_qualifier declaration_specifiers
     {
       $$ = Speclist_right($1, $2);
     }
-  | function_specifier
-    {
-      $$ = $1;
-    }
+  | function_specifier { $$ = $1; }
   | function_specifier declaration_specifiers
     {
       $$ = Speclist_right($1, $2);
@@ -1148,10 +1199,7 @@ declaration_specifiers:
 
 /*  ISO/IEC 9899:1999 6.7 */
 init_declarator_list:
-    init_declarator
-    {
-      $$ = $1;
-    }
+    init_declarator { $$ = $1; }
   | init_declarator_list ',' init_declarator
     {
       $$ = DeclList($1, $3);
@@ -1166,7 +1214,7 @@ init_declarator_list:
  * previously, in the same declarator list.
  */
 init_declarator:
-    declarator
+    declarator_and_maybe_attributes_asm
     {
       astdecl s = decl_getidentifier($1);
       int     declkind = decl_getkind($1);
@@ -1182,7 +1230,7 @@ init_declarator:
       }
       $$ = $1;
     }
-  | declarator '='
+  | declarator_and_maybe_attributes_asm '='
     {
       astdecl s = decl_getidentifier($1);
       int     declkind = decl_getkind($1);
@@ -1200,6 +1248,24 @@ init_declarator:
     initializer
     {
       $$ = InitDecl($1, $4);
+    }
+;
+
+/* Function definitions should not include asm name (??) */
+declarator_and_maybe_attributes:
+    declarator { $$ = $1; }               %prec __ATTRIBUTE__
+  | declarator attribute_seq { $$ = $1; } %prec MULTIATTR
+;
+
+/* Delcarations may include asm name */
+declarator_and_maybe_attributes_asm:
+    declarator { $$ = $1; }                                %prec __ATTRIBUTE__
+  | declarator attribute_seq { $$ = $1; $$->postspec = $2; } %prec MULTIATTR
+	| declarator asm_asmname { $$ = $1; $$->postspec = $2; }
+	| declarator asm_asmname attribute_seq 
+    { 
+      $$ = $1; 
+      $$->postspec = Speclist_right($2, $3);
     }
 ;
 
@@ -1278,66 +1344,71 @@ type_specifier:
     {
       $$ = Declspec(SPEC_uimaginary);
     }
-  | struct_or_union_specifier
-    {
-      $$ = $1;
-    }
-  | enum_specifier
-    {
-      $$ = $1;
-    }
+  | struct_or_union_specifier { $$ = $1; }
+  | enum_specifier { $$ = $1; }
   | typedef_name
     {
       $$ = Usertype($1);
+    }
+  | TYPEOF '(' conditional_expression ')'
+    {
+      $$ = TypeofExpr($3);
+    }
+  | TYPEOF '(' type_name ')'
+    {
+      $$ = TypeofType($3);
     }
 ;
 
 /*  ISO/IEC 9899:1999 6.7.2.1 */
 /* We do not support after-the-closing-brace attributes */
 struct_or_union_specifier:
-    struct_or_union attribute_optseq '{' struct_declaration_list '}'
+    struct_or_union attribute_optseq '{' { suDepth++; }
+             struct_declaration_list '}' { suDepth--; } attribute_optseq
     {
-      $$ = SUdecl($1, NULL, $4, $2);
+      $$ = SUdecl($1, NULL, $5, $2 && $8 ? Speclist_left($2,$8) : ($2 ? $2:$8));
     }
   | struct_or_union attribute_optseq '{' '}' /* NON-ISO empty (added by SM) */
     {
       $$ = SUdecl($1, NULL, NULL, $2);
     }
-  | struct_or_union attribute_optseq IDENTIFIER '{' struct_declaration_list '}'
+  | struct_or_union attribute_optseq IDENTIFIER '{' { suDepth++; }
+             struct_declaration_list '}' { suDepth--; } attribute_optseq
     {
       symbol s = Symbol($3);
+      $$ = SUdecl($1, s, $6, $2 && $9 ? Speclist_left($2, $9) : ($2 ? $2 : $9));
       /* Well, struct & union names have their own name space, and
-       * their own scopes. I.e. they can be re-declare in nested
+       * their own scopes. I.e. they can be re-declared in nested
        * scopes. We don't do any kind of duplicate checks.
        */
-      if (checkDecls)
-        symtab_put(stab, s, SUNAME);
-      $$ = SUdecl($1, s, $5, $2);
+      if (checkDecls && suDepth == 0)
+        symtab_put(stab, s, SUNAME)->spec = $$;
     }
   /* If we have "typedef struct X X;" then X will become a TYPE_NAME
    * from now on, altough it is also a SUNAME. Thus it won't be matched
    * by the previous rule -- this explains the following one!
    */
-  | struct_or_union attribute_optseq typedef_name '{' struct_declaration_list '}'
+  | struct_or_union attribute_optseq typedef_name '{' { suDepth++; }
+             struct_declaration_list '}' { suDepth--; } attribute_optseq
     {
       symbol s = $3;
-      if (checkDecls)
-        symtab_put(stab, s, SUNAME);
-      $$ = SUdecl($1, s, $5, $2);
+      $$ = SUdecl($1, s, $6, $2 && $9 ? Speclist_left($2, $9) : ($2 ? $2 : $9));
+      if (checkDecls && suDepth == 0)
+        symtab_put(stab, s, SUNAME)->spec = $$;
     }
   | struct_or_union attribute_optseq IDENTIFIER
     {
       symbol s = Symbol($3);
-      if (checkDecls)
-        symtab_put(stab, s, SUNAME);
       $$ = SUdecl($1, s, NULL, $2);
+      if (checkDecls && suDepth == 0)
+        symtab_put(stab, s, SUNAME)->spec = $$;
     }
   | struct_or_union attribute_optseq typedef_name       /* As above! */
     {
       symbol s = $3;
-      if (checkDecls)
-        symtab_put(stab, s, SUNAME);
       $$ = SUdecl($1, s, NULL, $2);
+      if (checkDecls && suDepth == 0)
+        symtab_put(stab, s, SUNAME)->spec = $$;
     }
 ;
 
@@ -1355,10 +1426,7 @@ struct_or_union:
 
 /*  ISO/IEC 9899:1999 6.7.2.1 */
 struct_declaration_list:
-    struct_declaration
-    {
-      $$ = $1;
-    }
+    struct_declaration { $$ = $1; }
   | struct_declaration_list struct_declaration
     {
       $$ = StructfieldList($1, $2);
@@ -1379,18 +1447,12 @@ struct_declaration:
 
 /*  ISO/IEC 9899:1999 6.7.2.1 */
 specifier_qualifier_list:
-    type_specifier
-    {
-      $$ = $1;
-    }
+    type_specifier { $$ = $1; }
   | type_specifier specifier_qualifier_list
     {
       $$ = Speclist_right($1, $2);
     }
-  | type_qualifier
-    {
-      $$ = $1;
-    }
+  | type_qualifier { $$ = $1; }
   | type_qualifier specifier_qualifier_list
     {
       $$ = Speclist_right($1, $2);
@@ -1399,10 +1461,7 @@ specifier_qualifier_list:
 
 /*  ISO/IEC 9899:1999 6.7.2.1 */
 struct_declarator_list:
-    struct_declarator
-    {
-      $$ = $1;
-    }
+    struct_declarator { $$ = $1; }
   | struct_declarator_list ',' struct_declarator
     {
       $$ = DeclList($1, $3);
@@ -1411,10 +1470,7 @@ struct_declarator_list:
 
 /*  ISO/IEC 9899:1999 6.7.2.1 */
 struct_declarator:
-    declarator
-    {
-      $$ = $1;
-    }
+    declarator_and_maybe_attributes_asm { $$ = $1; }
   | declarator ':' constant_expression
     {
       $$ = BitDecl($1, $3);
@@ -1504,10 +1560,7 @@ enum_specifier:
 
 /*  ISO/IEC 9899:1999 6.7.2.2 */
 enumerator_list:
-    enumerator
-    {
-      $$ = $1;
-    }
+    enumerator { $$ = $1; }
   | enumerator_list ',' enumerator
     {
       $$ = Enumbodylist($1, $3);
@@ -1515,14 +1568,15 @@ enumerator_list:
 ;
 
 /*  ISO/IEC 9899:1999 6.7.2.2 */
+/* Allow (but ignore) C23 attributes */
 enumerator:
-    enumeration_constant
+    enumeration_constant attribute_optseq
     {
       $$ = Enumerator($1, NULL);
     }
-  |  enumeration_constant '=' constant_expression
+  |  enumeration_constant attribute_optseq '=' constant_expression
     {
-      $$ = Enumerator($1, $3);
+      $$ = Enumerator($1, $4);
     }
 ;
 
@@ -1540,10 +1594,7 @@ type_qualifier:
     {
       $$ = Declspec(SPEC_volatile);
     }
-  | attribute
-    {
-      $$ = $1;
-    }
+  | attribute { $$ = $1; }
 ;
 
 /*  ISO/IEC 9899:1999 6.7.4 */
@@ -1564,10 +1615,6 @@ declarator:
     {
       $$ = Declarator($1, $2);
     }
-/*  | error
-    {
-      parse_error(1, "was expecting a declarator here (%s).\n", yylval.name);
-    }*/
 ;
 
 
@@ -1657,10 +1704,7 @@ pointer:
 
 /*  ISO/IEC 9899:1999 6.7.5 */
 type_qualifier_list:
-    type_qualifier
-    {
-      $$ = $1;
-    }
+    type_qualifier { $$ = $1; }
   | type_qualifier_list type_qualifier
     {
       $$ = Speclist_left($1, $2);
@@ -1669,10 +1713,7 @@ type_qualifier_list:
 
 /*  ISO/IEC 9899:1999 6.7.5 */
 parameter_type_list:
-    parameter_list
-    {
-      $$ = $1;
-    }
+    parameter_list { $$ = $1; }
   | parameter_list ',' ELLIPSIS
     {
       $$ = ParamList($1, Ellipsis());
@@ -1681,10 +1722,7 @@ parameter_type_list:
 
 /*  ISO/IEC 9899:1999 6.7.5 */
 parameter_list:
-    parameter_declaration
-    {
-      $$ = $1;
-    }
+    parameter_declaration { $$ = $1; }
   | parameter_list ',' parameter_declaration
     {
       $$ = ParamList($1, $3);
@@ -1805,10 +1843,7 @@ typedef_name:
 
 /*  ISO/IEC 9899:1999 6.7.8 */
 initializer:
-    assignment_expression
-    {
-      $$ = $1;
-    }
+    assignment_expression { $$ = $1; }
   | '{' initializer_list '}'
     {
       $$ = BracedInitializer($2);
@@ -1821,10 +1856,7 @@ initializer:
 
 /*  ISO/IEC 9899:1999 6.7.8 */
 initializer_list:
-    initializer
-    {
-      $$ = $1;
-    }
+    initializer { $$ = $1; }
   | designation initializer
     {
       $$ = Designated($1, $2);
@@ -1841,18 +1873,12 @@ initializer_list:
 
 /*  ISO/IEC 9899:1999 6.7.8 */
 designation:
-    designator_list '='
-    {
-      $$ = $1;
-    }
+    designator_list '=' { $$ = $1; }
 ;
 
 /*  ISO/IEC 9899:1999 6.7.8 */
 designator_list:
-    designator
-    {
-      $$ = $1;
-    }
+    designator { $$ = $1; }
   | designator_list designator
     {
       $$ = SpaceList($1, $2);
@@ -1883,43 +1909,33 @@ designator:
 
 /*  ISO/IEC 9899:1999 6.8 */
 statement:
-    labeled_statement
-    {
-      $$ = $1;
-    }
-  | compound_statement
-    {
-      $$ = $1;
-    }
-  | expression_statement
-    {
-      $$ = $1;
-    }
-  | selection_statement
-    {
-      $$ = $1;
-    }
-  | iteration_statement
-    {
-      $$ = $1;
-    }
-  | jump_statement
-    {
-      $$ = $1;
-    }
-  | asm_statement    // Forced to add it (Nov. 2019)
-    {
-      $$ = $1;
-    }
+    labeled_statement { $$ = $1; }
+  | compound_statement { $$ = $1; }
+  | expression_statement { $$ = $1; }
+  | selection_statement { $$ = $1; }
+  | iteration_statement { $$ = $1; }
+  | jump_statement { $$ = $1; }
+  | asm_statement    // Forced to add it (Nov. 2019) { $$ = $1; }
   | openmp_construct // OpenMP Version 2.5 ISO/IEC 9899:1999 addition
     {
       $$ = OmpStmt($1);
-      $$->l = $1->l;
+      $$->l = $1->l;    /* i.e. it stores the beginning line number */
     }
   | ompix_construct // OMPi extensions
     {
-      $$ = OmpixStmt($1);
-      $$->l = $1->l;
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpixStmt($1);
+        $$->l = $1->l;
+      #else
+        if ($1->type==OX_DCTAG){
+          parse_warning("tag construct ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1->body;
+        } else {
+          $$ = OmpixStmt($1);
+          $$->l = $1->l;
+        }
+      #endif
     }
   | PRAGMA_OTHER
     {
@@ -1968,16 +1984,13 @@ compound_statement:
     {
       $$ = Compound($3);
       scope_end(stab);
-      $$->l = $<type>2;     /* Remember 1st line */
+      $$->l = $<type>2;     /* Remember the line of { */
     }
 ;
 
 /*  ISO/IEC 9899:1999 6.8.2 */
 block_item_list:
-    block_item
-    {
-      $$ = $1;
-    }
+    block_item { $$ = $1; }
   | block_item_list block_item
     {
       $$ = BlockList($1, $2);
@@ -1987,14 +2000,8 @@ block_item_list:
 
 /*  ISO/IEC 9899:1999 6.8.2 */
 block_item:
-    declaration
-    {
-      $$ = $1;
-    }
-  | statement
-    {
-      $$ = $1;
-    }
+    declaration { $$ = $1; }
+  | statement { $$ = $1; }
   | openmp_directive // OpenMP Version 2.5 ISvO/IEC 9899:1999 addition
     {
       $$ = OmpStmt($1);
@@ -2152,18 +2159,16 @@ translation_unit:
 
 /*  ISO/IEC 9899:1999 6.9 */
 external_declaration:
-    function_definition
-    {
-      $$ = $1;
-    }
-  | declaration
-    {
-      $$ = $1;
-    }
+    function_definition { $$ = $1; }
+  | declaration { $$ = $1; }
     /* Actually, although not in the grammar, we support 1 more option
      * here:  Verbatim
      */
   | ox_taskdef_construct
+    {
+      $$ = OmpixStmt($1);
+    }
+  | ox_procextern_construct
     {
       $$ = OmpixStmt($1);
     }
@@ -2184,7 +2189,7 @@ function_definition:
 ;
 
 normal_function_definition:
-    declaration_specifiers declarator
+    declaration_specifiers declarator_and_maybe_attributes
     {
       stentry f;
       
@@ -2210,7 +2215,7 @@ normal_function_definition:
       $$ = FuncDef($1, $2, NULL, $4);
       symtab_get(stab, decl_getidentifier_symbol($2), FUNCNAME)->funcdef = $$;
     }
-  | declarator /* no return type */
+  | declarator_and_maybe_attributes /* no return type */
     {
       stentry f;
       
@@ -2245,7 +2250,7 @@ normal_function_definition:
 ;
 
 oldstyle_function_definition:
-    declaration_specifiers declarator /* oldstyle: params declared seperately */
+    declaration_specifiers declarator_and_maybe_attributes /* oldstyle: params declared seperately */
     {
       stentry f;
       
@@ -2273,7 +2278,7 @@ oldstyle_function_definition:
       $$ = FuncDef($1, $2, $4, $5);
       symtab_get(stab, decl_getidentifier_symbol($2), FUNCNAME)->funcdef = $$;
     }
-  | declarator /* no return type & oldstyle: params declared seperately */
+  | declarator_and_maybe_attributes /* no return type & oldstyle: params declared seperately */
     {
       stentry f;
       
@@ -2311,10 +2316,7 @@ oldstyle_function_definition:
 
 /*  ISO/IEC 9899:1999 6.9.1 */
 declaration_list:
-    declaration
-    {
-      $$ = $1;
-    }
+    declaration { $$ = $1; }
   | declaration_list declaration
     {
       $$ = BlockList($1, $2);         /* Same as block list */
@@ -2369,10 +2371,7 @@ asm_stmtrest:
 ;
 
 asm_qualifiers:
-    asm_qualifier
-    {
-      $$ = $1;
-    }
+    asm_qualifier { $$ = $1; }
   | asm_qualifiers asm_qualifier
     {
       $$ = Speclist_right($1, $2);
@@ -2388,10 +2387,7 @@ asm_output:
     {
       $$ = NULL;
     }
-  | asm_outoperand
-    {
-      $$ = $1;
-    }
+  | asm_outoperand { $$ = $1; }
   | asm_output ',' asm_outoperand
     {
       $$ = XAsmOpList($1, $3);
@@ -2413,10 +2409,7 @@ asm_input:
     {
       $$ = NULL;
     }
-  | asm_inoperand
-    {
-      $$ = $1;
-    }
+  | asm_inoperand { $$ = $1; }
   | asm_input ',' asm_inoperand
     {
       $$ = XAsmOpList($1, $3);
@@ -2456,6 +2449,12 @@ labellist:
     }
 ;
 
+asm_asmname:
+    __ASM__ '(' string_literal ')'
+    {
+      $$ = AsmNameSpec($3);
+    }
+
 /* -------------------------------------------------------------------------
  * ------------ attributes                             ---------------------
  * -------------------------------------------------------------------------
@@ -2465,11 +2464,11 @@ attribute_optseq:
 		// empty
 		{
 			$$ = NULL;
-		}
-	|	attribute_seq
+		}              %prec NOELSE
+	|	attribute_seq  
 		{
 			$$ = $1;
-		}
+		}              %prec ELSE       // force this rule if __ATTRIBUTE__ met...
 ;
 
 attribute_seq:
@@ -2484,60 +2483,11 @@ attribute_seq:
 ;
 
 attribute:
-		__ATTRIBUTE__ '(' '(' attribute_name_list ')' ')'
+		__ATTRIBUTE__ 
 		{
-			$$ = AttrSpec($4);
+			if (strlen($1) == 0) parse_error(1, "invalid attribute syntax");
+			$$ = AttrSpec(strdup($1));
 		}
-;
-
-attribute_name_list:
-		attribute_name
-		{
-			$$ = $1;
-		}
-	| attribute_name_list ',' attribute_name
-		{
-			if ($1 == NULL && $3 == NULL)
-				$$ = strdup(",");
-			else
-			  if ($1 == NULL)
-					$$ = strdupcat(strdup(", "), $3, 1);
-				else
-					if ($3 == NULL)
-						$$ = strdupcat($1, strdup(", "), 1);
-					else
-						$$ = strdupcat($1, strdupcat(strdup(", "), $3, 1), 1);
-		}
-;
-
-attribute_name:
-		// empty
-		{
-			$$ = NULL;
-		}
-	|	attr_name
-		{
-			$$ = $1;
-		}
-	|	attr_name '(' argument_expression_list ')'
-		{
-			static str xp = NULL;
-			
-			if (xp == NULL) xp = Strnew();
-			str_printf(xp, "%s(", $1);
-			if ($3)
-				ast_expr_print(xp, $3);
-			str_printf(xp, ")");
-		  $$ = strdup(str_string(xp));
-		  str_truncate(xp);
-		  free($1);
-		}
-;
-
-attr_name:
-		IDENTIFIER { $$ = strdup($1); }
-	|	TYPE_NAME  { $$ = strdup($1); }
-	|	CONSTANT   { $$ = strdup($1); } 
 ;
 
 
@@ -2556,31 +2506,19 @@ attr_name:
 
 declaration_definition:
   //From external_declaration
-    function_definition
-    {
-      $$ = $1;
-    }
-  | declaration
-    {
-      $$ = $1;
-    }
+    function_definition { $$ = $1; }
+  | declaration { $$ = $1; }
 ;
 
 // OpenMP V4.0
 function_statement: // TODO
-    function_definition
-    {
-      $$ = $1;
-    }
+    function_definition { $$ = $1; }
     //TODO function declaration
 ;
 
 // OpenMP V4.0
 declarations_definitions_seq:
-    declaration_definition
-    {
-      $$ = $1;
-    }
+    declaration_definition { $$ = $1; }
   | declarations_definitions_seq declaration_definition
     {
       $$ = pastree = BlockList($1, $2);
@@ -2588,141 +2526,50 @@ declarations_definitions_seq:
 ;
 
 openmp_construct:
-    parallel_construct
-    {
-      $$ = $1;
-    }
-  | for_construct
-    {
-      $$ = $1;
-    }
-  | sections_construct
-    {
-      $$ = $1;
-    }
-  | single_construct
-    {
-      $$ = $1;
-    }
-  | parallel_for_construct
-    {
-      $$ = $1;
-    }
-  | parallel_sections_construct
-    {
-      $$ = $1;
-    }
-  | master_construct
-    {
-      $$ = $1;
-    }
-  | critical_construct
-    {
-      $$ = $1;
-    }
-  | atomic_construct
-    {
-      $$ = $1;
-    }
-  | ordered_construct
-    {
-      $$ = $1;
-    }
-  | /* OpenMP V3.0 */
-    task_construct
-    {
-      $$ = $1;
-    }
-  | /* OpenMP V4.0 */
-    simd_construct
-    {
-      $$ = $1;
-    }
-  | for_simd_construct
-    {
-      $$ = $1;
-    }
-  | parallel_for_simd_construct
-    {
-      $$ = $1;
-    }
-  | target_data_construct
-    {
-      $$ = $1;
-    }
-  | target_construct
-    {
-      $$ = $1;
-    }
-  | teams_construct
-    {
-      $$ = $1;
-    }
-  | distribute_construct
-    {
-      $$ = $1;
-    }
-  | distribute_simd_construct
-    {
-      $$ = $1;
-    }
-  | distribute_parallel_for_construct
-    {
-      $$ = $1;
-    }
-  | distribute_parallel_for_simd_construct
-    {
-      $$ = $1;
-    }
-  | target_teams_construct
-    {
-      $$ = $1;
-    }
-  | teams_distribute_construct
-    {
-      $$ = $1;
-    }
-  | teams_distribute_simd_construct
-    {
-      $$ = $1;
-    }
-  | target_teams_distribute_construct
-    {
-      $$ = $1;
-    }
-  | target_teams_distribute_simd_construct
-    {
-      $$ = $1;
-    }
-  | teams_distribute_parallel_for_construct
-    {
-      $$ = $1;
-    }
-  | target_teams_distribute_parallel_for_construct
-    {
-      $$ = $1;
-    }
-  | teams_distribute_parallel_for_simd_construct
-    {
-      $$ = $1;
-    }
-  | target_teams_distribute_parallel_for_simd_construct
-    {
-      $$ = $1;
-    }
-  | /* OpenMP V4.0 2.12.5 page 126 */
-    taskgroup_construct //TODO not sure where it is supposed to be
-    {
-      $$ = $1;
-    }
+    parallel_construct { $$ = $1; }
+  | for_construct { $$ = $1; }
+  | sections_construct { $$ = $1; }
+  | single_construct { $$ = $1; }
+  | parallel_for_construct { $$ = $1; }
+  | parallel_sections_construct { $$ = $1; }
+  | master_construct { $$ = $1; }
+  | critical_construct { $$ = $1; }
+  | atomic_construct { $$ = $1; }
+  | ordered_construct { $$ = $1; }
+  /* OpenMP V3.0 */
+  |  task_construct { $$ = $1; }
+  /* OpenMP V4.0 */
+  | simd_construct { $$ = $1; }
+  | for_simd_construct { $$ = $1; }
+  | parallel_for_simd_construct { $$ = $1; }
+  | target_data_construct { $$ = $1; }
+  | target_construct { $$ = $1; }
+  | teams_construct { $$ = $1; }
+  | distribute_construct { $$ = $1; }
+  | distribute_simd_construct { $$ = $1; }
+  | distribute_parallel_for_construct { $$ = $1; }
+  | distribute_parallel_for_simd_construct { $$ = $1; }
+  | target_teams_construct { $$ = $1; }
+  | target_parallel_construct { $$ = $1; }
+  | target_parallel_for_construct { $$ = $1; }
+  | teams_distribute_construct { $$ = $1; }
+  | teams_distribute_simd_construct { $$ = $1; }
+  | target_teams_distribute_construct { $$ = $1; }
+  | target_teams_distribute_simd_construct { $$ = $1; }
+  | teams_distribute_parallel_for_construct { $$ = $1; }
+  | target_teams_distribute_parallel_for_construct { $$ = $1; }
+  | teams_distribute_parallel_for_simd_construct { $$ = $1; }
+  | target_teams_distribute_parallel_for_simd_construct { $$ = $1; }
+  /* OpenMP V4.0 2.12.5 page 126 */
+  | taskgroup_construct { $$ = $1; }
+  /* OpenMP V5.1 2.8 page 104 */
+  | masked_construct { $$ = $1; }
+  /* new-directive.sh:openmpconstructs */
 ;
 
 openmp_directive:
         /*
-    pomp_construct
-    {
-      $$ = $1;
-    }
+    pomp_construct { $$ = $1; }
   | */
     /* We create constructs out of the next directive-only rules,
      * for uniformity.
@@ -2758,25 +2605,27 @@ openmp_directive:
   | /* OpenMP V4.0 2.9.3 page 81 */
     target_update_directive
     {
-      $$ = OmpConstruct(DCTARGETUPD, $1, NULL);
+      $$ = OmpConstruct(DCTARGETUPDATE, $1, NULL);
     }
   | /* OpenMP v4.5, 2.10.2, page 97 */
     target_enter_data_directive
     {
-      $$ = OmpConstruct(DCTARGENTERDATA, $1, NULL);
+      $$ = OmpConstruct(DCTARGETENTERDATA, $1, NULL);
     }
   | /* OpenMP v4.5, 2.10.3, page 100 */
     target_exit_data_directive
     {
-      $$ = OmpConstruct(DCTARGEXITDATA, $1, NULL);
+      $$ = OmpConstruct(DCTARGETEXITDATA, $1, NULL);
+    }
+  | /* OpenMP v5.1, 2.5.4, page 90 */
+    error_directive 
+    { 
+      $$ = OmpConstruct(DCERROR, $1, NULL);
     }
 ;
 
 structured_block:
-    statement
-    {
-      $$ = $1;
-    }
+    statement { $$ = $1; }
 ;
 
 parallel_construct:
@@ -2810,52 +2659,159 @@ parallel_clause_optseq:
 ;
 
 parallel_clause:
-    unique_parallel_clause
+    unique_parallel_clause { $$ = $1; }
+  | if_clause { $$ = $1; }
+  | data_default_clause { $$ = $1; }
+  | data_privatization_clause { $$ = $1; }
+  | data_privatization_in_clause { $$ = $1; }
+  | data_sharing_clause { $$ = $1; }
+  | data_reduction_clause { $$ = $1; }
+;
+
+/* Starting with OpenMP v6.0, and because of the ubiquitous presence of the 
+ * directive-name modifier there exist lexical conflicts in clauses that
+ * accept expression (and other) arguments. The problem is that to parse the 
+ * expression correctly, OpenMP must be paused (sc_pause_openmp()) so that 
+ * identifiers that have the same name as OpenMP keywords are not recognized 
+ * as such. But if OpenMP is paused early (which is in most cases unavoidable
+ * due to the 1 lookahead token), the parser cannot recognize the OpenMP
+ * directive name tokens. Consequently, we have to use IDENTIFIER tokens
+ * and then convert them to directive-name modifiers (mk_dirname_modifier()
+ * is used for that purpose). 
+ *
+ * For the cases where OpenMP does not need to be paused (e.g. clauses with 
+ * no or constant arguments), we use the dirname_modifier which uses regular
+ * OpenMP tokens.
+ */
+
+/* OpenMP v6.0; allow directive-name modifier: 
+ * Use an unary node to encode the modifier and the expression itself
+ */
+paren_dirnamemod_and_expr:
+		'(' expression ')'  
+		{ 
+		  $$ = UnaryOperator(OCM_none, $2);
+		}
+	| '(' IDENTIFIER ':' expression ')'
+	  {
+	    $$ = UnaryOperator(mk_dirname_modifier($2), $4);
+	  }
+;
+
+/* OpenMP v6.0; allow directive-name modifier: 
+ * Use an unary node to encode the modifier and an optional expression
+ */
+paren_dirnamemod_and_optexpr:
+		'(' expression ')'  
+		{ 
+		  $$ = UnaryOperator(OCM_none, $2);
+		}
+	| '(' IDENTIFIER ':' ')'
+	  {
+	    $$ = UnaryOperator(mk_dirname_modifier($2), NULL);
+	  }
+	| '(' IDENTIFIER ':' expression ')'
+	  {
+	    $$ = UnaryOperator(mk_dirname_modifier($2), $4);
+	  }
+;
+
+/* OpenMP v6.0; allow directive-name modifier */
+paren_dirnamemod_and_varlist:
+		'(' variable_list ')'  
+		{ 
+		  $$ = VarlistClause(OCM_none, $2);                  /* Dummy type */
+		}
+	| '(' IDENTIFIER ':' variable_list ')'
+	  {
+	    $$ = VarlistClause(OCM_none, $4);  /* Dummy type */
+	    add_modifier($$, mk_dirname_modifier($2));
+	  }
+;
+
+/* OpenMP v6.0; allow directive-name modifier */
+paren_dirnamemod_and_xlist:
+		'(' variable_array_section_list ')'  
+		{ 
+		  $$ = OmpXlistClause(OCM_none, OC_DontCare, $2); /* Dummy type */
+		}
+	| '(' IDENTIFIER ':' variable_array_section_list ')'
+	  {
+	    $$ = OmpXlistClause(OCM_none, OC_DontCare, $4); /* Dummy type */
+	    add_modifier($$, mk_dirname_modifier($2));
+	  }
+;
+
+/* directive-name modifier tokens for clauses as per OpenMP v6.0 */
+dirname_modifier:
+    OMP_PARALLEL          { $$ = DirnameModifier(DCPARALLEL); } 
+  | OMP_FOR               { $$ = DirnameModifier(DCFOR); } 
+  | OMP_SECTIONS          { $$ = DirnameModifier(DCSECTIONS); } 
+  | OMP_SINGLE            { $$ = DirnameModifier(DCSINGLE); } 
+  | OMP_CRITICAL          { $$ = DirnameModifier(DCCRITICAL); } 
+  | OMP_ATOMIC            { $$ = DirnameModifier(DCATOMIC); } 
+  | OMP_ORDERED           { $$ = DirnameModifier(DCORDERED); }
+  | OMP_BARRIER           { $$ = DirnameModifier(DCBARRIER); } 
+  | OMP_FLUSH             { $$ = DirnameModifier(DCFLUSH); } 
+  | OMP_THREADPRIVATE     { $$ = DirnameModifier(DCTHREADPRIVATE); } 
+  | OMP_TASK              { $$ = DirnameModifier(DCTASK); } 
+  | OMP_TASKWAIT          { $$ = DirnameModifier(DCTASKWAIT); }   
+  | OMP_TASKYIELD         { $$ = DirnameModifier(DCTASKYIELD); }  
+  | OMP_SIMD              { $$ = DirnameModifier(DCSIMD); } 
+  | OMP_DISTRIBUTE        { $$ = DirnameModifier(DCDISTRIBUTE); } 
+  | OMP_TARGET            { $$ = DirnameModifier(DCTARGET); } 
+  | OMP_TARGETDATA        { $$ = DirnameModifier(DCTARGETDATA); } 
+  | OMP_TARGETUPDATE      { $$ = DirnameModifier(DCTARGETUPDATE); } 
+  | OMP_DECLARETARGET     { $$ = DirnameModifier(DCDECLARETARGET); } 
+  | OMP_CANCEL            { $$ = DirnameModifier(DCCANCEL); } 
+  | OMP_CANCELLATIONPOINT { $$ = DirnameModifier(DCCANCELLATIONPOINT); } 
+  | OMP_TASKGROUP         { $$ = DirnameModifier(DCTASKGROUP); }
+  | OMP_TEAMS             { $$ = DirnameModifier(DCTEAMS); } 
+  | OMP_TARGETENTERDATA   { $$ = DirnameModifier(DCTARGETENTERDATA); } 
+  | OMP_TARGETEXITDATA    { $$ = DirnameModifier(DCTARGETEXITDATA); } 
+  | OMP_REQUIRES          { $$ = DirnameModifier(DCREQUIRES); } 
+  | OMP_MASKED	          { $$ = DirnameModifier(DCMASKED); }	
+  | OMP_ERROR             { $$ = DirnameModifier(DCERROR); }
+/* OMP_MASTER is deprecated as a directive name (albeit old programs may use it)
+   but it surely cannot be used as a directive name modifier */ 
+;
+
+/* TODO: maybe return an intvec instead? */
+/* Optional modifier token */
+dirname_modifier_opt:
+    /* nothing */        { $$ = OCM_none; }
+  | dirname_modifier ':' { $$ = $1; }
+;
+
+/* Optional modifier token in parentheses */
+paren_dirnamemod_maybe:
+		/* empty */                  { $$ = OCM_none; }
+	| '(' dirname_modifier ')'     { $$ = $2; }
+	| '(' dirname_modifier ':' ')' { $$ = $2; }
+;
+
+num_threads_clause:
+		OMP_NUMTHREADS { sc_pause_openmp(); } paren_dirnamemod_and_expr
     {
-      $$ = $1;
-    }
-  | data_default_clause
+      sc_start_openmp();
+      $$ = add_modifier(NumthreadsClause($3->left), $3->opid);
+      free($3);
+		}
+;
+
+copyin_clause:
+    OMP_COPYIN { sc_pause_openmp(); } paren_dirnamemod_and_varlist
     {
-      $$ = $1;
-    }
-  | data_privatization_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_in_clause
-    {
-      $$ = $1;
-    }
-  | data_sharing_clause
-    {
-      $$ = $1;
-    }
-  | data_reduction_clause
-    {
-      $$ = $1;
-    }
+      sc_start_openmp();
+      $3->type = OCCOPYIN;
+      $$ = $3;
+		}
 ;
 
 unique_parallel_clause:
-    if_clause
-    {
-      $$ = $1;
-    }
-  | OMP_NUMTHREADS '(' { sc_pause_openmp(); } expression ')'
-    {
-      sc_start_openmp();
-      $$ = NumthreadsClause($4);
-    }
-  | OMP_COPYIN { sc_pause_openmp(); } '(' variable_list ')'
-    {
-      sc_start_openmp();
-      $$ = VarlistClause(OCCOPYIN, $4);
-    }
-  |  /* OpenMP V4.0 */
-    procbind_clause  //TODO it's not mentioned anywhere in the OpenMP v4 grammmar
-    {
-      $$ = $1;
-    }
+    num_threads_clause { $$ = $1; }
+  | copyin_clause { $$ = $1; }
+  | procbind_clause { $$ = $1; }
   |  /* Clause added for Aggelo's auto scoping */
     OMP_AUTO { sc_pause_openmp(); } '(' variable_list ')'
     {
@@ -2885,71 +2841,100 @@ for_clause_optseq:
     }
   | for_clause_optseq for_clause
     {
-      $$ = OmpClauseList($1, $2);
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpClauseList($1, $2);
+      #else
+        if ($2->type==OCTAG){
+          parse_warning("tag clause ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1;
+        }else
+          $$ = OmpClauseList($1, $2);
+      #endif
     }
   | for_clause_optseq ',' for_clause
     {
-      $$ = OmpClauseList($1, $3);
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpClauseList($1, $3);
+      #else
+        if ($3->type==OCTAG){
+          parse_warning("tag clause ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1;
+        }else
+          $$ = OmpClauseList($1, $3);
+      #endif
     }
 ;
 
 for_clause:
-    unique_for_clause
+    unique_for_clause { $$ = $1; }
+  | data_privatization_clause { $$ = $1; }
+  | data_privatization_in_clause { $$ = $1; }
+  | data_privatization_out_clause { $$ = $1; }
+  | data_reduction_clause { $$ = $1; }
+  | nowait_clause { $$ = $1; }
+;
+
+nowait_clause:
+    OMP_NOWAIT { $$ = PlainClause(OCNOWAIT); }
+  | OMP_NOWAIT '(' dirname_modifier ':' ')'
     {
-      $$ = $1;
-    }
-  | data_privatization_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_in_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_out_clause
-    {
-      $$ = $1;
-    }
-  | data_reduction_clause
-    {
-      $$ = $1;
-    }
-  | OMP_NOWAIT
-    {
-      $$ = PlainClause(OCNOWAIT);
+      $$ = add_modifier(PlainClause(OCNOWAIT), $3);
     }
 ;
 
 unique_for_clause:
+    ordered_clause { $$ = $1; }
+  | schedule_clause { $$ = $1; }
+  | collapse_clause { $$ = $1; }
+  | tag_clause { $$ = $1; }
+;
+
+ordered_clause:
     OMP_ORDERED
     {
       $$ = PlainClause(OCORDERED);
     }
-  | OMP_ORDERED '(' expression /* CONSTANT */ ')'     /* OpenMP V4.5 */
+  | OMP_ORDERED { sc_pause_openmp(); } paren_dirnamemod_and_optexpr
     {
       int n = 0, er = 0;
-      if (xar_expr_is_constant($3))
-      {
-        n = xar_calc_int_expr($3, &er);
-        if (er) n = 0;
-      }
-      if (n <= 0)
-        parse_error(1, "invalid number in ordered() clause.\n");
-      $$ = OrderedNumClause(n);
+      sc_start_openmp();
+      if ($3->left == NULL)
+        $$ = add_modifier(PlainClause(OCORDERED), $3->opid);
+			else
+			{
+	      if (xar_expr_is_constant($3->left))
+	      {
+	        n = xar_calc_int_expr($3->left, &er);
+	        if (er) n = 0;
+	      }
+	      if (n <= 0)
+	        parse_error(1, "invalid number in collapse() clause.\n");
+	      $$ = add_modifier(OrderedNumClause(n), $3->opid);
+			}
+			free($3);
     }
-  | OMP_SCHEDULE '(' schedule_mod schedule_kind ')'
+;
+
+schedule_clause:
+    OMP_SCHEDULE '(' schedule_mod_seq schedule_kind ')'
     {
       check_schedule($4, $3);
-      $$ = ScheduleClause($4, $3, NULL);
+      $$ = ScheduleClause($4, NULL);
+      if ($3) 
+        $$->modifs = $3;
     }
-  | OMP_SCHEDULE '(' schedule_mod schedule_kind ',' 
-        { sc_pause_openmp(); } expression ')'
+  | OMP_SCHEDULE '(' schedule_mod_seq schedule_kind { sc_pause_openmp(); } ',' 
+        expression ')'
     {
       sc_start_openmp();
       if ($4 == OC_runtime)
         parse_error(1, "\"runtime\" schedules may not have a chunksize.\n");
       check_schedule($4, $3);
-      $$ = ScheduleClause($4, $3, $7);
+      $$ = ScheduleClause($4, $7);
+      if ($3) 
+        $$->modifs = $3;
     }
   | OMP_SCHEDULE '(' OMP_AFFINITY ','
     {  /* non-OpenMP schedule */
@@ -2961,51 +2946,41 @@ unique_for_clause:
     {
       sc_start_openmp();
       checkDecls = tempsave;
-      $$ = ScheduleClause(OC_affinity, OCM_none, $6);
-    }
-  | collapse_clause
-    {
-      $$ = $1;
+      $$ = ScheduleClause(OC_affinity, $6);
     }
 ;
 
 schedule_kind:
-    OMP_STATIC
-    {
-      $$ = OC_static;
-    }
-  | OMP_DYNAMIC
-    {
-      $$ = OC_dynamic;
-    }
-  | OMP_GUIDED
-    {
-      $$ = OC_guided;
-    }
-  | OMP_RUNTIME
-    {
-      $$ = OC_runtime;
-    }
-  | OMP_AUTO      /* OpenMP 3.0 */
-    {
-      $$ = OC_auto;
-    }
+    OMP_STATIC { $$ = OC_static; }
+  | OMP_DYNAMIC { $$ = OC_dynamic; }
+  | OMP_GUIDED { $$ = OC_guided; }
+  | OMP_RUNTIME { $$ = OC_runtime; }
+  | OMP_AUTO { $$ = OC_auto; }         /* OpenMP 3.0 */
   | error { parse_error(1, "invalid openmp schedule type.\n"); }
 ;
 
+schedule_mod_seq:
+    /* empty */ { $$ = NULL; }
+  | schedule_mod ':' 
+    { 
+      $$ = intvec_new_withelems(1, $1);
+    }
+  | schedule_mod ',' schedule_mod ':'
+    { 
+      if ((IsDirnameModifier($1) && IsDirnameModifier($3)) ||
+          (!IsDirnameModifier($1) && !IsDirnameModifier($3)))
+        parse_error(1, "invalid schedule clause modifiers.\n");
+      if (IsDirnameModifier($1))
+        $$ = intvec_new_withelems(2, $1, $3);
+      else
+        $$ = intvec_new_withelems(2, $3, $1); /* prefer direname-modifier 1st */
+ 		}
+;
+
 schedule_mod:
-    // empty
-    {
-      $$ = OCM_none;
-    }
-  | OMP_MONOTONIC ':'
-    {
-      $$ = OCM_monotonic;
-    }
-  | OMP_NONMONOTONIC ':'
-    {
-      $$ = OCM_nonmonotonic;
-    }
+    OMP_MONOTONIC    { $$ = OCM_monotonic; }
+  | OMP_NONMONOTONIC { $$ = OCM_nonmonotonic; }
+  | dirname_modifier { $$ = $1; }
 ;
 
 sections_construct:
@@ -3038,26 +3013,11 @@ sections_clause_optseq:
 ;
 
 sections_clause:
-    data_privatization_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_in_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_out_clause
-    {
-      $$ = $1;
-    }
-  | data_reduction_clause
-    {
-      $$ = $1;
-    }
-  | OMP_NOWAIT
-    {
-      $$ = PlainClause(OCNOWAIT);
-    }
+    data_privatization_clause { $$ = $1; }
+  | data_privatization_in_clause { $$ = $1; }
+  | data_privatization_out_clause { $$ = $1; }
+  | data_reduction_clause { $$ = $1; }
+  | nowait_clause { $$ = $1; }
 ;
 
 section_scope:
@@ -3120,37 +3080,26 @@ single_clause_optseq:
 ;
 
 single_clause:
-    unique_single_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_in_clause
-    {
-      $$ = $1;
-    }
-  | OMP_NOWAIT
-    {
-      $$ = PlainClause(OCNOWAIT);
-    }
+    unique_single_clause { $$ = $1; }
+  | data_privatization_clause { $$ = $1; }
+  | data_privatization_in_clause { $$ = $1; }
+  | nowait_clause { $$ = $1; }
 ;
 
 unique_single_clause:
-    OMP_COPYPRIVATE  { sc_pause_openmp(); } '(' variable_list ')'
+    OMP_COPYPRIVATE { sc_pause_openmp(); } paren_dirnamemod_and_varlist
     {
       sc_start_openmp();
-      $$ = VarlistClause(OCCOPYPRIVATE, $4);
-    }
+      $3->type = OCCOPYPRIVATE;
+      $$ = $3;
+		}
 ;
 
 /* OpenMP V4.0 2.8.1 page 68 */
 simd_construct:
     simd_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCSIMD, $1, $2); TODO DCSIMD
+      $$ = OmpConstruct(DCSIMD, $1, $2);
     }
 ;
 
@@ -3158,7 +3107,7 @@ simd_construct:
 simd_directive:
     PRAGMA_OMP OMP_SIMD simd_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCSIMD, $3); TODO DCSIMD
+      $$ = OmpDirective(DCSIMD, $3);
     }
 ;
 
@@ -3179,53 +3128,38 @@ simd_clause_optseq:
 
 /* OpenMP V4.0 2.8.1 page 68 */
 simd_clause:
-    unique_simd_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_out_clause
-    {
-      $$ = $1;
-    }
-  | data_reduction_clause
-    {
-      $$ = $1;
-    }
-  | collapse_clause
-    {
-      $$ = $1;
-    }
+    unique_simd_clause { $$ = $1; }
+  | if_clause { $$ = $1; }
+  | data_privatization_clause { $$ = $1; }
+  | data_privatization_out_clause { $$ = $1; }
+  | data_reduction_clause { $$ = $1; }
+  | collapse_clause { $$ = $1; }
 ;
 
 unique_simd_clause:
-    /* OpenMP V4.0 2.8.1 page 70 */
-    OMP_SAFELEN '(' expression /* CONSTANT */ ')'
+    safelen_clause { $$ = $1; }
+  | linear_clause { $$ = $1; }
+  | aligned_clause { $$ = $1; }
+;
+
+/* TODO: OpenMP V4.0 2.8.1 page 70 */
+safelen_clause:
+    OMP_SAFELEN '(' { sc_pause_openmp(); } expression /* CONSTANT */ ')'
     {
       int n = 0, er = 0;
-      if (xar_expr_is_constant($3))
+      sc_start_openmp();
+      if (xar_expr_is_constant($4))
       {
-        n = xar_calc_int_expr($3, &er);
+        n = xar_calc_int_expr($4, &er);
         if (er) n = 0;
       }
       if (n <= 0)
         parse_error(1, "invalid number in simdlen() clause.\n");
       //$$ = CollapseClause(n); //TODO SAFELEN
     }
-  | linear_clause
-    {
-      $$ = $1;
-    }
-  | aligned_clause
-    {
-      $$ = $1;
-    }
 ;
 
-/* OpenMP V4.0 2.8.2 page 74 */
+/* TODO: OpenMP V4.0 2.8.2 page 74 */
 inbranch_clause:
     OMP_INBRANCH
     {
@@ -3237,7 +3171,7 @@ inbranch_clause:
     }
 ;
 
-/* OpenMP V4.0 2.8.2 page 73 */
+/* TODO: OpenMP V4.0 2.8.2 page 73 */
 uniform_clause:
     OMP_UNIFORM { sc_pause_openmp(); } '(' variable_list ')'
     {
@@ -3246,7 +3180,7 @@ uniform_clause:
     }
 ;
 
-/* OpenMP V4.0 2.14.3.7 page 172 */
+/* TODO: OpenMP V4.0 2.14.3.7 page 172 */
 linear_clause:
     OMP_LINEAR { sc_pause_openmp(); } '(' variable_list optional_expression ')'
     {
@@ -3255,7 +3189,7 @@ linear_clause:
     }
 ;
 
-/* OpenMP V4.0 2.8.1 page 70 and 2.8.2 page 74 */
+/* TODO: OpenMP V4.0 2.8.1 page 70 and 2.8.2 page 74 */
 aligned_clause: //The type of list items appearing in the aligned clause must be array or pointer.
     OMP_ALIGNED { sc_pause_openmp(); } '(' variable_list optional_expression ')'
     {
@@ -3320,7 +3254,7 @@ declare_simd_clause_optseq:
 
 /* OpenMP V4.0 2.8.2 page 72 */
 declare_simd_clause:
-    /* OpenMP V4.0 2.8.2 page 73 */
+    /* TODO: OpenMP V4.0 2.8.2 page 73 */
     OMP_SIMDLEN '(' expression /* CONSTANT */ ')'
     {
       int n = 0, er = 0;
@@ -3333,29 +3267,17 @@ declare_simd_clause:
         parse_error(1, "invalid number in simdlen() clause.\n");
       //$$ = CollapseClause(n); //TODO SIMDLEN
     }
-  | linear_clause
-    {
-      $$ = $1;
-    }
-  | aligned_clause
-    {
-      $$ = $1;
-    }
-  | uniform_clause
-    {
-      $$ = $1;
-    }
-  | inbranch_clause
-    {
-      $$ = $1;
-    }
+  | linear_clause { $$ = $1; }
+  | aligned_clause { $$ = $1; }
+  | uniform_clause { $$ = $1; }
+  | inbranch_clause { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.8.3 page 76 */
 for_simd_construct:
     for_simd_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCFORSIMD, $1, $2); TODO DCFORSIMD
+      $$ = OmpConstruct(DCFORSIMD, $1, $2);
     }
 ;
 
@@ -3363,7 +3285,7 @@ for_simd_construct:
 for_simd_directive:
     PRAGMA_OMP OMP_FOR OMP_SIMD for_simd_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCFORSIMD, $4); TODO DCFORSIMD
+      $$ = OmpDirective(DCFORSIMD, $4);
     }
 ;
 
@@ -3383,21 +3305,15 @@ for_simd_clause_optseq:
 ;
 
 for_simd_clause:
-    for_clause
-    {
-      $$ = $1;
-    }
-  | unique_simd_clause
-    {
-      $$ = $1;
-    }
+    for_clause { $$ = $1; }
+  | unique_simd_clause { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.10.4 page 100 */
 parallel_for_simd_construct:
     parallel_for_simd_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCPARFORSIMD, $1, $2); TODO DCPARFORSIMD
+      $$ = OmpConstruct(DCPARFORSIMD, $1, $2);
     }
 ;
 
@@ -3405,7 +3321,7 @@ parallel_for_simd_construct:
 parallel_for_simd_directive:
     PRAGMA_OMP OMP_PARALLEL OMP_FOR OMP_SIMD parallel_for_simd_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCPARFORSIMD, $5); TODO DCFORSIMD
+      $$ = OmpDirective(DCPARFORSIMD, $5);
     }
 ;
 
@@ -3425,14 +3341,8 @@ parallel_for_simd_clause_optseq:
 ;
 
 parallel_for_simd_clause:
-    parallel_for_clause
-    {
-      $$ = $1;
-    }
-  | unique_simd_clause
-    {
-      $$ = $1;
-    }
+    parallel_for_clause { $$ = $1; }
+  | unique_simd_clause { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.9.1 page 77 */
@@ -3440,14 +3350,15 @@ target_data_construct:
     target_data_directive structured_block
     {
       $$ = OmpConstruct(DCTARGETDATA, $1, $2);
+      __has_target = 1;
     }
 ;
 
 /* OpenMP V4.0 2.9.1 page 77 */
 target_data_directive:
-    PRAGMA_OMP OMP_TARGET OMP_DATA target_data_clause_optseq '\n'
+    PRAGMA_OMP OMP_TARGETDATA target_data_clause_optseq '\n'
     {
-      $$ = OmpDirective(DCTARGETDATA, $4);
+      $$ = OmpDirective(DCTARGETDATA, $3);
     }
 ;
 
@@ -3467,10 +3378,7 @@ target_data_clause_optseq:
 ;
 
 target_data_clause:
-    device_clause
-    {
-      $$ = $1;
-    }
+    device_clause { $$ = $1; }
   | map_clause
     {
       $$ = $1;
@@ -3479,109 +3387,87 @@ target_data_clause:
           $$->subtype != OC_from   && $$->subtype != OC_alloc)
         parse_error(1, "expected a map type of 'to', 'from', 'tofrom' or 'alloc'\n");
     }
-  | if_clause
-    {
-      $$ = $1;
-    }
-  | use_device_ptr_clause    /* OpenMP v4.5, 2.10.1, page 96 */
-    {
-      $$ = $1;
-    }
+  | if_clause { $$ = $1; }
+  | use_device_ptr_clause    /* OpenMP v4.5, 2.10.1, page 96 */ { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.9.1-3 77-83 */
 device_clause:
-    OMP_DEVICE '(' { sc_pause_openmp(); } expression ')'
+    OMP_DEVICE { sc_pause_openmp(); } paren_dirnamemod_and_expr
     {
       sc_start_openmp();
-      $$ = DeviceClause($4);
-    }
+      $$ = add_modifier(DeviceClause($3->left), $3->opid);
+      free($3);
+		}
 ;
 
 /* OpenMP V4.0 2.14.5 page 177 */
 /* OpenMP V4.5 2.15.5.1 page 216 */
 map_clause:
-    OMP_MAP '(' map_modifier map_type ':' { sc_pause_openmp(); } variable_array_section_list ')'
+    OMP_MAP '(' { sc_pause_openmp(); } variable_array_section_list ')'
     {
       sc_start_openmp();
-      $$ = MapClause($4, $3, $7);
+      $$ = MapClause(OC_tofrom, $4);
     }
-  | OMP_MAP '(' { sc_pause_openmp(); } variable_array_section_list ')'
+  | OMP_MAP '(' map_modifier_seq { sc_pause_openmp(); } ':' 
+                variable_array_section_list ')'
     {
       sc_start_openmp();
-      $$ = MapClause(OC_tofrom, OCM_none, $4);
+      $$ = MapClause(check_map_clause_modifiers($3), $6);
+      $$->modifs = $3;
     }
 ;
 
-/* OpenMP V4.5 2.15.5.1 page 216 */
-map_modifier:
-    /* nothing */
-    {
-      $$ = OCM_none;
-    }
-  | OMP_ALWAYS 
-    {
-      $$ = OCM_always;
-    }
-  | OMP_ALWAYS ','
-    {
-      $$ = OCM_always;
-    }
+map_modifier_seq:
+    map_modifier { $$ = intvec_new_withelems(1, $1); }
+  | map_modifier_seq ',' map_modifier { $$ = intvec_append($1, 1, $3); }
 ;
-  
+
+/* OpenMP V4.5 2.15.5.1 page 216 */
+/* Be ready for more modifiers in the future */
+map_modifier:
+    OMP_ALWAYS       { $$ = OCM_always; }
+  | map_type         { $$ = MaptypeModifier($1); }
+  | dirname_modifier { $$ = $1; }
+;
+
+/* TODO: this must be converted to a modifier */
 /* OpenMP V4.0 2.14.5 page 178 */
 map_type:
-    OMP_ALLOC
-    {
-      $$ = OC_alloc;
-    }
-  | OMP_TO
-    {
-      $$ = OC_to;
-    }
-  | OMP_FROM
-    {
-      $$ = OC_from;
-    }
-  | OMP_TOFROM
-    {
-      $$ = OC_tofrom;
-    }
-  | OMP_RELEASE   /* OpenMP V4.5 2.15.5.1, p. 216 */
-    {
-      $$ = OC_release; 
-    }
-  | OMP_DELETE    /* OpenMP V4.5 2.15.5.1, p. 216 */
-    {
-      $$ = OC_delete;
-    }
+    OMP_ALLOC { $$ = OC_alloc; }
+  | OMP_TO { $$ = OC_to; }
+  | OMP_FROM { $$ = OC_from; }
+  | OMP_TOFROM { $$ = OC_tofrom; }
+  | OMP_RELEASE { $$ = OC_release;  }  /* OpenMP V4.5 2.15.5.1, p. 216 */ 
+  | OMP_DELETE { $$ = OC_delete; }     /* OpenMP V4.5 2.15.5.1, p. 216 */
 ;
 
 /* OpenMP v4.5, 2.10.1, page 96 */
 use_device_ptr_clause:
-    OMP_USE_DEVICE_PTR '(' { sc_pause_openmp(); } variable_list ')'
+    OMP_USE_DEVICE_PTR { sc_pause_openmp(); } paren_dirnamemod_and_varlist
     {
       sc_start_openmp();
-      $$ = VarlistClause(OCUSEDEVPTR, $4);
-    }
+      $3->type = OCUSEDEVPTR;
+      $$ = $3;
+		}
 ;
 
 /* OpenMP v4.5, 2.10.4, page 103 */
 defaultmap_clause:
-    OMP_DEFAULTMAP '(' OMP_TOFROM ':' OMP_SCALAR ')'
+    OMP_DEFAULTMAP '(' dirname_modifier_opt OMP_TOFROM ':' OMP_SCALAR ')'
     {
-      /* No parameters needed */
-      $$ = PlainClause(OCDEFAULTMAP);
+      $$ = add_modifier(PlainClause(OCDEFAULTMAP), $3); /* No params needed */
     }
 ;
 
 /* OpenMP v4.5, 2.10.4, page 103 */
 is_device_ptr_clause:
-    OMP_IS_DEVICE_PTR '(' { sc_pause_openmp(); } variable_list ')'
+    OMP_IS_DEVICE_PTR { sc_pause_openmp(); } paren_dirnamemod_and_varlist
     {
       sc_start_openmp();
-      $$ = VarlistClause(OCISDEVPTR, $4);
-    }
+      $3->type = OCISDEVPTR;
+      $$ = $3;
+		}
 ;
 
 /* OpenMP V4.0 2.9.2 page 79 */
@@ -3592,6 +3478,7 @@ target_construct:
       errorOnReturn = $<type>2;
       $$ = OmpConstruct(DCTARGET, $1, $3);
       __has_target = 1;
+      codetargs_kernel_add($$);
     }
 ;
 
@@ -3604,52 +3491,23 @@ target_directive:
 ;
 
 target_clause_optseq:
-    // empty
-    {
-      $$ = NULL;
-    }
-  | target_clause_optseq target_clause
-    {
-      $$ = OmpClauseList($1, $2);
-    }
-  | target_clause_optseq ',' target_clause
-    {
-      $$ = OmpClauseList($1, $3);
-    }
+    /* empty */ { $$ = NULL; }
+  | target_clause_optseq target_clause { $$ = OmpClauseList($1, $2); }
+  | target_clause_optseq ',' target_clause { $$ = OmpClauseList($1, $3); }
 ;
 
 target_clause:
-    unique_target_clause
-    {
-      $$ = $1;
-    }
-  | if_clause
-    {
-      $$ = $1;
-    }
-  | depend_clause
-    {
-      $$ = $1;
-    }
-  | OMP_NOWAIT
-    {
-      $$ = PlainClause(OCNOWAIT);
-    }
-  | data_privatization_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_in_clause
-    {
-      $$ = $1;
-    }
+    unique_target_clause { $$ = $1; }
+  | if_clause { $$ = $1; }
+  | depend_clause { $$ = $1; }
+  | nowait_clause { $$ = $1; }
+  | data_privatization_clause { $$ = $1; }
+  | data_privatization_in_clause { $$ = $1; }
+  | thread_limit_clause { $$ = $1; }  /* OpenMP v5.1, 2.14.5, page 197 */
 ;
 
 unique_target_clause:
-    device_clause
-    {
-      $$ = $1;
-    }
+    device_clause { $$ = $1; }
   | map_clause
     {
       $$ = $1;
@@ -3658,32 +3516,24 @@ unique_target_clause:
           $$->subtype != OC_from   && $$->subtype != OC_alloc)
         parse_error(1, "expected a map type of 'to', 'from', 'tofrom' or 'alloc'\n");
     }
-  | defaultmap_clause       /* OpenMP v4.5, 2.10.4, page 103 */
-    {
-      $$ = $1;
-    }
-  | is_device_ptr_clause    /* OpenMP v4.5, 2.10.4, page 103 */
-    {
-      $$ = $1;
-    }
+  | defaultmap_clause    { $$ = $1; }  /* OpenMP v4.5, 2.10.4, page 103 */ 
+  | is_device_ptr_clause { $$ = $1; }  /* OpenMP v4.5, 2.10.4, page 103 */ 
 ;
 
 /* OpenMP v4.5, 2.10.2, page 97 */
 target_enter_data_directive:
-    PRAGMA_OMP OMP_TARGET OMP_ENTER OMP_DATA target_enter_data_clause_seq '\n'
+    PRAGMA_OMP OMP_TARGETENTERDATA target_enter_data_clause_seq '\n'
     {
-      if (xc_clauselist_get_clause($5, OCMAP, 0) == NULL)
+      if (xc_clauselist_get_clause($3, OCMAP, DCIGNORE, false) == NULL)
         parse_error(1, "target enter data directives must contain at least 1 "
                        "map() clause");
-      $$ = OmpDirective(DCTARGENTERDATA, $5);
+      $$ = OmpDirective(DCTARGETENTERDATA, $3);
+      __has_target = 1;
     }
 ;
 
 target_enter_data_clause_seq:
-    target_enter_data_clause
-    {
-      $$ = $1;
-    }
+    target_enter_data_clause { $$ = $1; }
   | target_enter_data_clause_seq target_enter_data_clause
     {
       $$ = OmpClauseList($1, $2);
@@ -3702,39 +3552,26 @@ target_enter_data_clause:
       if ($$->subtype != OC_to && $$->subtype != OC_alloc)
         parse_error(1, "expected a map type of 'to' or 'alloc'\n");
     }
-  | device_clause
-    {
-      $$ = $1;
-    }
-  | if_clause
-    {
-      $$ = $1;
-    }
-  | depend_clause
-    {
-      $$ = $1;
-    }
-  | OMP_NOWAIT
-    {
-      $$ = PlainClause(OCNOWAIT);
-    };
+  | device_clause { $$ = $1; }
+  | if_clause { $$ = $1; }
+  | depend_clause { $$ = $1; }
+  | nowait_clause { $$ = $1; }
+;
 
 /* OpenMP v4.5, 2.10.3, page 100 */
 target_exit_data_directive:
-    PRAGMA_OMP OMP_TARGET OMP_EXIT OMP_DATA target_exit_data_clause_seq '\n'
+    PRAGMA_OMP OMP_TARGETEXITDATA target_exit_data_clause_seq '\n'
     {
-      if (xc_clauselist_get_clause($5, OCMAP, 0) == NULL)
+      if (xc_clauselist_get_clause($3, OCMAP, DCIGNORE, false) == NULL)
         parse_error(1, "target exit data directives must contain at least 1 "
                        "map() clause");
-      $$ = OmpDirective(DCTARGEXITDATA, $5);
+      $$ = OmpDirective(DCTARGETEXITDATA, $3);
+      __has_target = 1;
     }
 ;
 
 target_exit_data_clause_seq:
-    target_exit_data_clause
-    {
-      $$ = $1;
-    }
+    target_exit_data_clause { $$ = $1; }
   | target_exit_data_clause_seq target_exit_data_clause
     {
       $$ = OmpClauseList($1, $2);
@@ -3754,37 +3591,23 @@ target_exit_data_clause:
           $$->subtype != OC_delete)
         parse_error(1, "expected a map type of 'from', 'release' or 'delete'\n");
     }
-  | device_clause
-    {
-      $$ = $1;
-    }
-  | if_clause
-    {
-      $$ = $1;
-    }
-  | depend_clause
-    {
-      $$ = $1;
-    }
-  | OMP_NOWAIT
-    {
-      $$ = PlainClause(OCNOWAIT);
-    }
+  | device_clause { $$ = $1; }
+  | if_clause     { $$ = $1; }
+  | depend_clause { $$ = $1; }
+  | nowait_clause { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.9.3 page 81 */
 target_update_directive:
-    PRAGMA_OMP OMP_TARGET OMP_UPDATE target_update_clause_seq '\n'
+    PRAGMA_OMP OMP_TARGETUPDATE target_update_clause_seq '\n'
     {
-      $$ = OmpDirective(DCTARGETUPD, $4);
+      $$ = OmpDirective(DCTARGETUPDATE, $3);
+      __has_target = 1;
     }
 ;
 
 target_update_clause_seq:
-    target_update_clause
-    {
-      $$ = $1;
-    }
+    target_update_clause { $$ = $1; }
   | target_update_clause_seq target_update_clause
     {
       $$ = OmpClauseList($1, $2);
@@ -3796,39 +3619,103 @@ target_update_clause_seq:
 ;
 
 target_update_clause:
-    motion_clause
-    {
-      $$ = $1;
-    }
-  | device_clause
-    {
-      $$ = $1;
-    }
-  | if_clause
-    {
-      $$ = $1;
-    }
-  | depend_clause
-    {
-      $$ = $1;
-    }
-  | OMP_NOWAIT
-    {
-      $$ = PlainClause(OCNOWAIT);
+    motion_clause { $$ = $1; }
+  | device_clause { $$ = $1; }
+  | if_clause     { $$ = $1; }
+  | depend_clause { $$ = $1; }
+  | nowait_clause { $$ = $1; }
+;
+
+/* OpenMP v5.1, 2.5.4, page 90 */
+error_directive:
+		PRAGMA_OMP OMP_ERROR error_clause_seq '\n'
+		{
+			$$ = OmpDirective(DCERROR, $3);
+		}
+;
+
+error_clause_seq:
+		error_clause {$$ = $1; }
+	| error_clause_seq error_clause {$$ = OmpClauseList($1, $2); }
+	| error_clause_seq ',' error_clause {$$ = OmpClauseList($1, $3); }
+;
+
+error_clause:
+    at_clause { $$ = $1; }
+  | severity_clause { $$ = $1; }
+  | message_clause { $$ = $1; }
+;
+
+at_clause:
+    OMP_AT '(' dirname_modifier_opt at_action ')' 
+    { 
+      $$ = add_modifier(AtClause($4), $3);
     }
 ;
 
+at_action:
+    OMP_COMPILATION { $$ = OC_compilation; }
+  | OMP_EXECUTION { $$ = OC_execution; }
+;
+
+severity_clause:
+    OMP_SEVERITY '(' dirname_modifier_opt severity_level ')' 
+    { 
+      $$ = add_modifier(SeverityClause($4), $3);
+    }
+;
+
+severity_level:
+    OMP_FATAL { $$ = OC_fatal; }
+  | OMP_WARNING { $$ = OC_warning; }
+;
+
+message_clause:
+    OMP_MESSAGE '(' dirname_modifier_opt string_literal ')' 
+    { 
+      $$ = add_modifier(MessageClause($4), $3); 
+    }
+;
+
+/* OpenMP 5.1 2.8 page 104 */
+filter_clause:
+    OMP_FILTER { sc_pause_openmp(); } paren_dirnamemod_and_expr
+    {
+      sc_start_openmp();
+      $$ = add_modifier(FilterClause($3->left), $3->opid);
+      free($3);
+		}
+;
+
+fail_memmodel:
+    OMP_SEQ_CST { $$ = OC_seq_cst; }
+  | OMP_ACQUIRE { $$ = OC_acquire; }
+  | OMP_RELAXED { $$ = OC_relaxed; }
+;
+
+/* new-clause.sh:clauses */
 motion_clause:
-    OMP_TO { sc_pause_openmp(); } '(' variable_array_section_list ')'
-    {
-      sc_start_openmp();
-      $$ = UpdateClause(OCTO, $4);
-    }
-  | OMP_FROM { sc_pause_openmp(); } '(' variable_array_section_list ')'
-    {
-      sc_start_openmp();
-      $$ = UpdateClause(OCFROM, $4);
-    }
+    to_clause { $$ = $1; }
+  | from_clause { $$ = $1; }
+;
+
+
+to_clause:
+    OMP_TO { sc_pause_openmp(); } paren_dirnamemod_and_xlist
+		{
+			sc_start_openmp();
+			$3->type = OCTO;
+			$$ = $3;
+		}
+;
+
+from_clause:
+    OMP_FROM { sc_pause_openmp(); } paren_dirnamemod_and_xlist
+		{
+			sc_start_openmp();
+			$3->type = OCFROM;
+			$$ = $3;
+		}
 ;
 
 /* OpenMP V4.0, 2.9.4, page 83 */
@@ -3837,47 +3724,44 @@ declare_target_construct:
     declare_target_directive declarations_definitions_seq 
     end_declare_target_directive
     {
-      $$ = OmpConstruct(DCDECLTARGET, $1, $2);
+      $$ = OmpConstruct(DCDECLARETARGET, $1, $2);
     }
   | declare_target_directive_v45
     {
-      $$ = OmpConstruct(DCDECLTARGET, $1, NULL);
+      $$ = OmpConstruct(DCDECLARETARGET, $1, NULL);
     }
 ;
 
 declare_target_directive:
-    PRAGMA_OMP OMP_DECLARE OMP_TARGET'\n'
+    PRAGMA_OMP OMP_DECLARETARGET'\n'
     {
-      $$ = OmpDirective(DCDECLTARGET, NULL);
+      $$ = OmpDirective(DCDECLARETARGET, NULL);
     }
 ;
 
 end_declare_target_directive:
-    PRAGMA_OMP OMP_END OMP_DECLARE OMP_TARGET'\n'
+    PRAGMA_OMP OMP_ENDDECLARETARGET'\n'
     {
-      //$$ = OmpDirective(DCENDDECLTARGET, NULL); TODO DCENDDECLTARGET
+      //$$ = OmpDirective(DCENDDECLARETARGET, NULL); TODO DCENDDECLARETARGET
     }
 ;
 
 /* OpenMP V4.5, 2.10.6, page 110 */
 declare_target_directive_v45:
-    PRAGMA_OMP OMP_DECLARE OMP_TARGET 
+    PRAGMA_OMP OMP_DECLARETARGET
          '(' funcname_variable_array_section_list ')' '\n'
     {
-      $$ = OmpDirective(DCDECLTARGET, UpdateClause(OCTO, $5));
+      $$ = OmpDirective(DCDECLARETARGET, UpdateClause(OCTO, $4));
     }
-  | PRAGMA_OMP OMP_DECLARE OMP_TARGET declare_target_clause_optseq '\n'
+  | PRAGMA_OMP OMP_DECLARETARGET declare_target_clause_optseq '\n'
     {
-      $$ = OmpDirective(DCDECLTARGET, $4);
+      $$ = OmpDirective(DCDECLARETARGET, $3);
     }
 ;
 
 /* OpenMP V4.5, 2.10.6, page 110 */
 declare_target_clause_optseq:
-    unique_declare_target_clause
-    {
-      $$ = $1;
-    }
+    unique_declare_target_clause { $$ = $1; }
   | declare_target_clause_optseq unique_declare_target_clause
     {
       $$ = OmpClauseList($1, $2);
@@ -3890,23 +3774,45 @@ declare_target_clause_optseq:
 
 /* OpenMP V4.5, 2.10.6, page 110 */
 unique_declare_target_clause:
-    OMP_TO { sc_pause_openmp(); } '(' funcname_variable_array_section_list ')'
+    OMP_TO { sc_pause_openmp(); } decltarg_to_clause_args
     {
       sc_start_openmp();
-      $$ = UpdateClause(OCTO, $4);
+      $$ = $3;
     }
-  | OMP_LINK 
+  | OMP_LINK
     { 
       tempsave = checkDecls;   /* No check--the directive can appear anywhere */
       checkDecls = 0; 
       sc_pause_openmp(); 
     } 
-    '(' variable_array_section_list ')'
+    link_clause_args
     {
       sc_start_openmp();
       checkDecls = tempsave;
-      $$ = UpdateClause(OCLINK, $4);
+      $$ = $3;
     }
+;
+
+decltarg_to_clause_args:
+		'(' funcname_variable_array_section_list ')'
+		{
+			$$ = UpdateClause(OCTO, $2);
+		}
+	| '(' IDENTIFIER ':' funcname_variable_array_section_list ')'
+		{
+			$$ = UpdateClause(OCTO, $4);
+		}
+;
+
+link_clause_args:
+		'(' variable_array_section_list ')'
+		{
+			$$ = UpdateClause(OCLINK, $2);
+		}
+	| '(' IDENTIFIER ':' variable_array_section_list ')'
+		{
+			$$ = UpdateClause(OCLINK, $4);
+		}
 ;
 
 /* OpenMP V5.0 2.7 page 82
@@ -3930,60 +3836,63 @@ teams_directive:
 ;
 
 teams_clause_optseq:
-    // empty
-    {
-      $$ = NULL;
-    }
-  | teams_clause_optseq teams_clause
-    {
-      $$ = OmpClauseList($1, $2);
-    }
-  | teams_clause_optseq ',' teams_clause
-    {
-      $$ = OmpClauseList($1, $3);
-    }
+    /* empty */ { $$ = NULL; }
+  | teams_clause_optseq teams_clause { $$ = OmpClauseList($1, $2); }
+  | teams_clause_optseq ',' teams_clause { $$ = OmpClauseList($1, $3); }
 ;
 
 teams_clause:
-    unique_teams_clause
-    {
-      $$ = $1;
-    }
-  | data_default_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_in_clause
-    {
-      $$ = $1;
-    }
-  | data_sharing_clause
-    {
-      $$ = $1;
-    }
-  | data_reduction_clause
-    {
-      $$ = $1;
-    }
+    unique_teams_clause { $$ = $1; }
+  | data_default_clause { $$ = $1; }
+  | data_privatization_clause { $$ = $1; }
+  | data_privatization_in_clause { $$ = $1; }
+  | data_sharing_clause { $$ = $1; }
+  | data_reduction_clause { $$ = $1; }
+  | thread_limit_clause { $$ = $1; }
   /* TODO: allocate() clause */
+;
+
+thread_limit_clause:
+    /* OpenMP V4.0 2.9.5 page 87 */
+    OMP_THREADLIMIT { sc_pause_openmp(); } paren_dirnamemod_and_expr
+    {
+      sc_start_openmp();
+      $$ = add_modifier(ThreadlimitClause($3->left), $3->opid);
+      free($3);
+		}
+;
+
+numteams_args:
+		'(' assignment_expression ')'  
+		{ 
+		  $$ = NumteamsClause(NULL, $2);
+		}
+	| '(' assignment_expression ':' assignment_expression ')'
+	  {
+	    if ($2->type == IDENT && mk_dirname_modifier($2->u.sym->name) != OCM_none)
+	      $$ = NumteamsClause(NULL, $4);   /* FIXME: use the modifier */
+	    else
+	      $$ = NumteamsClause($2, $4);
+	  }
+	| '(' assignment_expression ',' assignment_expression ':' assignment_expression ')'
+	  {
+	    if ($2->type == IDENT && mk_dirname_modifier($2->u.sym->name) != OCM_none)
+	      $$ = NumteamsClause($4, $6);   /* FIXME: use the modifier */
+	    else
+	      if ($4->type == IDENT && mk_dirname_modifier($4->u.sym->name) != OCM_none)
+	        $$ = NumteamsClause($2, $6);   /* FIXME: use the modifier */
+	      else
+	        parse_error(1, "incorrect arguements in numteams clause.\n");
+	  }
 ;
 
 unique_teams_clause:
     /* OpenMP V4.0 2.9.5 page 87 */
-    OMP_NUMTEAMS '(' { sc_pause_openmp(); } expression ')'
+    /* OpenMP V5.1 2.7 page 82 */
+    OMP_NUMTEAMS { sc_pause_openmp(); } numteams_args
     {
       sc_start_openmp();
-      $$ = NumteamsClause($4);
-    }
-  | /* OpenMP V4.0 2.9.5 page 87 */
-    OMP_THREADLIMIT '(' { sc_pause_openmp(); } expression ')'
-    {
-      sc_start_openmp();
-      $$ = ThreadlimitClause($4);
+      $$ = $3;
     }
 ;
 
@@ -3991,7 +3900,7 @@ unique_teams_clause:
 distribute_construct:
     distribute_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCDISTRIBUTE, $1, $2); TODO DCDISTRIBUTE
+      $$ = OmpConstruct(DCDISTRIBUTE, $1, $2);
     }
 ;
 
@@ -3999,7 +3908,7 @@ distribute_construct:
 distribute_directive:
     PRAGMA_OMP OMP_DISTRIBUTE distribute_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCDISTRIBUTE, $3); TODO DCDISTRIBUTE
+      $$ = OmpDirective(DCDISTRIBUTE, $3);
     }
 ;
 
@@ -4019,33 +3928,23 @@ distribute_clause_optseq:
 ;
 
 distribute_clause:
-    data_privatization_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_in_clause
-    {
-      $$ = $1;
-    }
-  | collapse_clause
-    {
-      $$ = $1;
-    }
-  | unique_distribute_clause
-    {
-      $$ = $1;
-    }
+    data_privatization_clause { $$ = $1; }
+  | data_privatization_in_clause { $$ = $1; }
+  | data_privatization_out_clause { $$ = $1; }
+  | collapse_clause { $$ = $1; }
+  | unique_distribute_clause { $$ = $1; }
 ;
 
 unique_distribute_clause:
-    OMP_DISTSCHEDULE '(' OMP_STATIC ')'
+    OMP_DISTSCHEDULE '(' dirname_modifier_opt OMP_STATIC ')'
     {
-      $$ = ScheduleClause(OC_static, OCM_none, NULL);
+      $$ = add_modifier(DistScheduleClause(OC_static, NULL), $3);
     }
-  | OMP_DISTSCHEDULE '(' OMP_STATIC ',' { sc_pause_openmp(); } expression ')'
+  | OMP_DISTSCHEDULE '(' dirname_modifier_opt OMP_STATIC 
+                         { sc_pause_openmp(); } ',' expression ')'
     {
       sc_start_openmp();
-      $$ = ScheduleClause(OC_static,OCM_none,  $6);
+      $$ = add_modifier(DistScheduleClause(OC_static, $7), $3);
     }
 ;
 
@@ -4053,8 +3952,8 @@ unique_distribute_clause:
 distribute_simd_construct:
     distribute_simd_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCDISTSIMD, $1, $2); TODO DCDISTSIMD
-      //$$->l = $1->l;
+      $$ = OmpConstruct(DCDISTSIMD, $1, $2);
+      $$->l = $1->l;
     }
 ;
 
@@ -4062,7 +3961,7 @@ distribute_simd_construct:
 distribute_simd_directive:
     PRAGMA_OMP OMP_DISTRIBUTE OMP_SIMD distribute_simd_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCDISTSIMD, $4); TODO DCDISTSIMD
+      $$ = OmpDirective(DCDISTSIMD, $4);
     }
 ;
 
@@ -4082,26 +3981,17 @@ distribute_simd_clause_optseq:
 ;
 
 distribute_simd_clause:
-    unique_distribute_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_in_clause
-    {
-      $$ = $1;
-    }
-  | simd_clause
-    {
-      $$ = $1;
-    }
+    distribute_clause  { $$ = $1; }
+  | unique_simd_clause { $$ = $1; }
+  | if_clause          { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.9.8 page 92 */
 distribute_parallel_for_construct:
     distribute_parallel_for_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCDISTPARFOR, $1, $2); TODO DCDISTPARFOR
-      //$$->l = $1->l;
+      $$ = OmpConstruct(DCDISTPARFOR, $1, $2);
+      $$->l = $1->l;
     }
 ;
 
@@ -4109,7 +3999,7 @@ distribute_parallel_for_construct:
 distribute_parallel_for_directive:
     PRAGMA_OMP OMP_DISTRIBUTE OMP_PARALLEL OMP_FOR distribute_parallel_for_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCDISTPARFOR, $5); TODO DCDISTPARFOR
+      $$ = OmpDirective(DCDISTPARFOR, $5);
     }
 ;
 
@@ -4120,39 +4010,52 @@ distribute_parallel_for_clause_optseq:
     }
   | distribute_parallel_for_clause_optseq distribute_parallel_for_clause
     {
-      $$ = OmpClauseList($1, $2);
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpClauseList($1, $2);
+      #else
+        if ($2->type==OCTAG){
+          parse_warning("tag clause ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1;
+        }else
+          $$ = OmpClauseList($1, $2);
+      #endif
     }
   | distribute_parallel_for_clause_optseq ',' distribute_parallel_for_clause
     {
-      $$ = OmpClauseList($1, $3);
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpClauseList($1, $3);
+      #else
+        if ($3->type==OCTAG){
+          parse_warning("tag clause ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1;
+        }else
+          $$ = OmpClauseList($1, $3);
+      #endif
     }
 ;
 
 distribute_parallel_for_clause:
-    unique_distribute_clause
-    {
-      $$ = $1;
-    }
-  | parallel_for_clause
-    {
-      $$ = $1;
-    }
+    unique_distribute_clause { $$ = $1; }
+  | parallel_for_clause      { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.9.9 page 94 */
 distribute_parallel_for_simd_construct:
     distribute_parallel_for_simd_directive structured_block
     {
-      //$$ = OmpConstruct(DCDISTPARFORSIMD, $1, $2); TODO DCDISTPARFORSIMD
-      //$$->l = $1->l;
+      $$ = OmpConstruct(DCDISTPARFORSIMD, $1, $2);
+      $$->l = $1->l;
     }
 ;
 
 /* OpenMP V4.0 2.9.9 page 94  */
 distribute_parallel_for_simd_directive:
-    PRAGMA_OMP OMP_DISTRIBUTE OMP_PARALLEL OMP_FOR OMP_SIMD distribute_parallel_for_simd_clause_optseq '\n'
+    PRAGMA_OMP OMP_DISTRIBUTE OMP_PARALLEL OMP_FOR OMP_SIMD 
+                                 distribute_parallel_for_simd_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCDISTPARFORSIMD, $6); TODO DCDISTPARFORSIMD
+      $$ = OmpDirective(DCDISTPARFORSIMD, $6);
     }
 ;
 
@@ -4172,14 +4075,8 @@ distribute_parallel_for_simd_clause_optseq:
 ;
 
 distribute_parallel_for_simd_clause:
-    unique_distribute_clause
-    {
-      $$ = $1;
-    }
-  | parallel_for_simd_clause
-    {
-      $$ = $1;
-    }
+    unique_distribute_clause { $$ = $1; }
+  | parallel_for_simd_clause { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.10.5 page 101 */
@@ -4187,6 +4084,8 @@ target_teams_construct:
     target_teams_directive structured_block //TODO find out if structured-block or iteration-statement
     {
       $$ = OmpConstruct(DCTARGETTEAMS, $1, $2);
+      __has_target = 1;
+      codetargs_kernel_add($$);
     }
 ;
 
@@ -4214,33 +4113,65 @@ target_teams_clause_optseq:
 ;
 
 target_teams_clause:
-    teams_clause
+    teams_clause         { $$ = $1; }
+  | unique_target_clause { $$ = $1; }
+  | if_clause            { $$ = $1; }
+  | depend_clause        { $$ = $1; }
+  | nowait_clause        { $$ = $1; }
+;
+
+/* OpenMP V4.5 2.11.5 page 203 */
+target_parallel_construct:
+    target_parallel_directive structured_block 
     {
-      $$ = $1;
+      $$ = OmpConstruct(DCTARGETPARALLEL, $1, $2);
+      __has_target = 1;
+      codetargs_kernel_add($$);
     }
-  | unique_target_clause
+;
+
+/* OpenMP V4.5 2.11.5 page 203 */
+target_parallel_directive:
+    PRAGMA_OMP OMP_TARGET OMP_PARALLEL target_parallel_clause_optseq '\n'
     {
-      $$ = $1;
+      $$ = OmpDirective(DCTARGETPARALLEL, $4);
     }
-  | if_clause
+;
+
+target_parallel_clause_optseq:
+    // empty
     {
-      $$ = $1;
+      $$ = NULL;
     }
-  | depend_clause
+  | target_parallel_clause_optseq target_parallel_clause
     {
-      $$ = $1;
+      $$ = OmpClauseList($1, $2);
     }
-  | OMP_NOWAIT
+  | target_parallel_clause_optseq ',' target_parallel_clause
     {
-      $$ = PlainClause(OCNOWAIT);
+      $$ = OmpClauseList($1, $3);
     }
+;
+
+target_parallel_clause:
+    unique_parallel_clause       { $$ = $1; }
+  | unique_target_clause         { $$ = $1; }
+  | if_clause                    { $$ = $1; }
+  | data_default_clause          { $$ = $1; }
+  | data_privatization_clause    { $$ = $1; }
+  | data_privatization_in_clause { $$ = $1; }
+  | data_sharing_clause          { $$ = $1; }
+  | data_reduction_clause        { $$ = $1; }
+  | depend_clause                { $$ = $1; }
+  | nowait_clause                { $$ = $1; }
+  | thread_limit_clause          { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.10.6 page 102 */
 teams_distribute_construct:
     teams_distribute_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCTEAMSDIST, $1, $2); TODO DCTEAMSDIST
+      $$ = OmpConstruct(DCTEAMSDIST, $1, $2);
     }
 ;
 
@@ -4248,7 +4179,7 @@ teams_distribute_construct:
 teams_distribute_directive:
     PRAGMA_OMP OMP_TEAMS OMP_DISTRIBUTE teams_distribute_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCTEAMSDIST, $4); TODO DCTEAMSDIST
+      $$ = OmpDirective(DCTEAMSDIST, $4);
     }
 ;
 
@@ -4268,25 +4199,18 @@ teams_distribute_clause_optseq:
 ;
 
 teams_distribute_clause:
-    teams_clause
-    {
-      $$ = $1;
-    }
-  | unique_distribute_clause
-    {
-      $$ = $1;
-    }
-  | collapse_clause
-    {
-      $$ = $1;
-    }
+    unique_teams_clause   { $$ = $1; }
+  | data_sharing_clause   { $$ = $1; }
+  | data_reduction_clause { $$ = $1; }
+  | distribute_clause     { $$ = $1; }
+  | thread_limit_clause   { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.10.7 page 104 */
 teams_distribute_simd_construct:
     teams_distribute_simd_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCTEAMSDISTSIMD, $1, $2); TODO DCTEAMSDISTSIMD
+      $$ = OmpConstruct(DCTEAMSDISTSIMD, $1, $2);
     }
 ;
 
@@ -4294,7 +4218,7 @@ teams_distribute_simd_construct:
 teams_distribute_simd_directive:
     PRAGMA_OMP OMP_TEAMS OMP_DISTRIBUTE OMP_SIMD teams_distribute_simd_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCTEAMSDISTSIMD, $5); TODO DCTEAMSDISTSIMD
+      $$ = OmpDirective(DCTEAMSDISTSIMD, $5);
     }
 ;
 
@@ -4314,29 +4238,20 @@ teams_distribute_simd_clause_optseq:
 ;
 
 teams_distribute_simd_clause:
-    unique_teams_clause
-    {
-      $$ = $1;
-    }
-  | data_default_clause
-    {
-      $$ = $1;
-    }
-  | data_sharing_clause
-    {
-      $$ = $1;
-    }
-  | distribute_simd_clause
-    {
-      $$ = $1;
-    }
+    unique_teams_clause    { $$ = $1; }
+  | data_sharing_clause    { $$ = $1; }
+  | data_reduction_clause  { $$ = $1; }
+  | distribute_simd_clause { $$ = $1; }
+  | thread_limit_clause    { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.10.8 page 105 */
 target_teams_distribute_construct:
     target_teams_distribute_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCTARGETTEAMSDIST, $1, $2); TODO DCTARGETTEAMSDIST
+      $$ = OmpConstruct(DCTARGETTEAMSDIST, $1, $2);
+      __has_target = 1;
+      codetargs_kernel_add($$);
     }
 ;
 
@@ -4344,7 +4259,7 @@ target_teams_distribute_construct:
 target_teams_distribute_directive:
     PRAGMA_OMP OMP_TARGET OMP_TEAMS OMP_DISTRIBUTE target_teams_distribute_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCTARGETTEAMSDIST, $5); TODO DCTARGETTEAMSDIST
+      $$ = OmpDirective(DCTARGETTEAMSDIST, $5);
     }
 ;
 
@@ -4364,34 +4279,20 @@ target_teams_distribute_clause_optseq:
 ;
 
 target_teams_distribute_clause:
-    teams_distribute_clause
-    {
-      $$ = $1;
-    }
-  | unique_target_clause
-    {
-      $$ = $1;
-    }
-  | if_clause
-    {
-      $$ = $1;
-    }
-  | depend_clause
-    {
-      $$ = $1;
-    }
-  | OMP_NOWAIT
-    {
-      $$ = PlainClause(OCNOWAIT);
-    }
-
+    teams_distribute_clause { $$ = $1; }
+  | unique_target_clause    { $$ = $1; }
+  | if_clause               { $$ = $1; }
+  | depend_clause           { $$ = $1; }
+  | nowait_clause           { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.10.9 page 106 */
 target_teams_distribute_simd_construct:
     target_teams_distribute_simd_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCTARGETTEAMSDISTSIMD, $1, $2); TODO DCTARGETTEAMSDISTSIMD
+      $$ = OmpConstruct(DCTARGETTEAMSDISTSIMD, $1, $2);
+      __has_target = 1;
+      codetargs_kernel_add($$);
     }
 ;
 
@@ -4400,7 +4301,7 @@ target_teams_distribute_simd_directive:
     PRAGMA_OMP OMP_TARGET OMP_TEAMS OMP_DISTRIBUTE OMP_SIMD
     target_teams_distribute_simd_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCTARGETTEAMSDISTSIMD, $6); TODO DCTARGETTEAMSDISTSIMD
+      $$ = OmpDirective(DCTARGETTEAMSDISTSIMD, $6);
     }
 ;
 
@@ -4422,43 +4323,27 @@ target_teams_distribute_simd_clause_optseq:
 ;
 
 target_teams_distribute_simd_clause:
-    teams_distribute_simd_clause
-    {
-      $$ = $1;
-    }
-  | unique_target_clause
-    {
-      $$ = $1;
-    }
-  | if_clause
-    {
-      $$ = $1;
-    }
-  | depend_clause
-    {
-      $$ = $1;
-    }
-  | OMP_NOWAIT
-    {
-      $$ = PlainClause(OCNOWAIT);
-    }
+    teams_distribute_simd_clause { $$ = $1; }
+  | unique_target_clause         { $$ = $1; }
+  | depend_clause                { $$ = $1; }
+  | nowait_clause                { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.10.10 page 107 */
 teams_distribute_parallel_for_construct:
     teams_distribute_parallel_for_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCTEAMSDISTPARFOR, $1, $2); TODO DCTEAMSDISTPARFOR
-      //$$->l = $1->l;
+      $$ = OmpConstruct(DCTEAMSDISTPARFOR, $1, $2);
+      $$->l = $1->l;
     }
 ;
 
 /* OpenMP V4.0 2.10.10 page 107 */
 teams_distribute_parallel_for_directive:
-    PRAGMA_OMP OMP_TEAMS OMP_DISTRIBUTE OMP_PARALLEL OMP_FOR
+    PRAGMA_OMP OMP_TEAMS OMP_DISTRIBUTE OMP_PARALLEL OMP_FOR 
     teams_distribute_parallel_for_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCTEAMSDISTPARFOR, $3); TODO DCTEAMSDISTPARFOR
+      $$ = OmpDirective(DCTEAMSDISTPARFOR, $6);
     }
 ;
 
@@ -4470,40 +4355,56 @@ teams_distribute_parallel_for_clause_optseq:
   | teams_distribute_parallel_for_clause_optseq
     teams_distribute_parallel_for_clause
     {
-      $$ = OmpClauseList($1, $2);
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpClauseList($1, $2);
+      #else
+        if ($2->type==OCTAG){
+          parse_warning("tag clause ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1;
+        }else
+          $$ = OmpClauseList($1, $2);
+      #endif
     }
   | teams_distribute_parallel_for_clause_optseq ','
     teams_distribute_parallel_for_clause
     {
-      $$ = OmpClauseList($1, $3);
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpClauseList($1, $3);
+      #else
+        if ($3->type==OCTAG){
+          parse_warning("tag clause ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1;
+        }else
+          $$ = OmpClauseList($1, $3);
+      #endif
     }
 ;
 
 teams_distribute_parallel_for_clause:
-    unique_teams_clause
-    {
-      $$ = $1;
-    }
-  | distribute_parallel_for_clause
-    {
-      $$ = $1;
-    }
+    unique_teams_clause            { $$ = $1; }
+  | distribute_parallel_for_clause { $$ = $1; }
+  | thread_limit_clause            { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.10.11 page 109 */
 target_teams_distribute_parallel_for_construct:
     target_teams_distribute_parallel_for_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCTARGETTEAMSDISTPARFOR, $1, $2); TODO DCTARGETTEAMSDISTPARFOR
-      //$$->l = $1->l;
+      $$ = OmpConstruct(DCTARGETTEAMSDISTPARFOR, $1, $2);
+      $$->l = $1->l;
+      __has_target = 1;
+      codetargs_kernel_add($$);
     }
 ;
 
 /* OpenMP V4.0 2.10.11 page 109 */
 target_teams_distribute_parallel_for_directive:
-    PRAGMA_OMP OMP_TARGET OMP_TEAMS OMP_DISTRIBUTE OMP_PARALLEL OMP_FOR target_teams_distribute_parallel_for_clause_optseq '\n'
+    PRAGMA_OMP OMP_TARGET OMP_TEAMS OMP_DISTRIBUTE OMP_PARALLEL OMP_FOR 
+                         target_teams_distribute_parallel_for_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCTARGETTEAMSDISTPARFOR, $7); TODO DCTARGETTEAMSDISTPARFOR
+      $$ = OmpDirective(DCTARGETTEAMSDISTPARFOR, $7);
     }
 ;
 
@@ -4512,41 +4413,58 @@ target_teams_distribute_parallel_for_clause_optseq:
     {
       $$ = NULL;
     }
-  | target_teams_distribute_parallel_for_clause_optseq target_teams_distribute_parallel_for_clause
+  | target_teams_distribute_parallel_for_clause_optseq 
+    target_teams_distribute_parallel_for_clause
     {
-      $$ = OmpClauseList($1, $2);
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpClauseList($1, $2);
+      #else
+        if ($2->type==OCTAG){
+          parse_warning("tag clause ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1;
+        }else
+          $$ = OmpClauseList($1, $2);
+      #endif
     }
-  | target_teams_distribute_parallel_for_clause_optseq ',' target_teams_distribute_parallel_for_clause
+  | target_teams_distribute_parallel_for_clause_optseq ',' 
+    target_teams_distribute_parallel_for_clause
     {
-      $$ = OmpClauseList($1, $3);
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpClauseList($1, $3);
+      #else
+        if ($3->type==OCTAG){
+          parse_warning("tag clause ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1;
+        }else
+          $$ = OmpClauseList($1, $3);
+      #endif
     }
 ;
 
 target_teams_distribute_parallel_for_clause:
-    unique_target_clause
-    {
-      $$ = $1;
-    }
-  | teams_distribute_parallel_for_clause
-    {
-      $$ = $1;
-    }
+    unique_target_clause                 { $$ = $1; }
+  | teams_distribute_parallel_for_clause { $$ = $1; }
+  | depend_clause                        { $$ = $1; }
+  | nowait_clause                        { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.10.12 page 110 */
 teams_distribute_parallel_for_simd_construct:
     teams_distribute_parallel_for_simd_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCTEAMSDISTPARFORSIMD, $1, $2); TODO DCTEAMSDISTPARFORSIMD
-      //$$->l = $1->l;
+      $$ = OmpConstruct(DCTEAMSDISTPARFORSIMD, $1, $2);
+      $$->l = $1->l;
     }
 ;
 
 /* OpenMP V4.0 2.10.12 page 110 */
 teams_distribute_parallel_for_simd_directive:
-    PRAGMA_OMP OMP_TEAMS OMP_DISTRIBUTE OMP_PARALLEL OMP_FOR OMP_SIMD teams_distribute_parallel_for_simd_clause_optseq '\n'
+    PRAGMA_OMP OMP_TEAMS OMP_DISTRIBUTE OMP_PARALLEL OMP_FOR OMP_SIMD 
+                           teams_distribute_parallel_for_simd_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCTEAMSDISTPARFORSIMD, $7); TODO DCTEAMSDISTPARFORSIMD
+      $$ = OmpDirective(DCTEAMSDISTPARFORSIMD, $7);
     }
 ;
 
@@ -4555,41 +4473,41 @@ teams_distribute_parallel_for_simd_clause_optseq:
     {
       $$ = NULL;
     }
-  | teams_distribute_parallel_for_simd_clause_optseq teams_distribute_parallel_for_simd_clause
+  | teams_distribute_parallel_for_simd_clause_optseq 
+    teams_distribute_parallel_for_simd_clause
     {
       $$ = OmpClauseList($1, $2);
     }
-  | teams_distribute_parallel_for_simd_clause_optseq ',' teams_distribute_parallel_for_simd_clause
+  | teams_distribute_parallel_for_simd_clause_optseq ',' 
+    teams_distribute_parallel_for_simd_clause
     {
       $$ = OmpClauseList($1, $3);
     }
 ;
 
 teams_distribute_parallel_for_simd_clause:
-    unique_teams_clause
-    {
-      $$ = $1;
-    }
-  | distribute_parallel_for_simd_clause
-    {
-      $$ = $1;
-    }
+    unique_teams_clause                 { $$ = $1; }
+  | distribute_parallel_for_simd_clause { $$ = $1; }
+  | thread_limit_clause                 { $$ = $1; }
 ;
 
 /* OpenMP V4.0 2.10.13 page 111 */
 target_teams_distribute_parallel_for_simd_construct:
     target_teams_distribute_parallel_for_simd_directive iteration_statement_for
     {
-      //$$ = OmpConstruct(DCTARGETTEAMSDISTPARFORSIMD, $1, $2); TODO DCTARGETTEAMSDISTPARFORSIMD
-      //$$->l = $1->l;
+      $$ = OmpConstruct(DCTARGETTEAMSDISTPARFORSIMD, $1, $2);
+      $$->l = $1->l;
+      __has_target = 1;
+      codetargs_kernel_add($$);
     }
 ;
 
 /* OpenMP V4.0 2.10.13 page 111 */
 target_teams_distribute_parallel_for_simd_directive:
-    PRAGMA_OMP OMP_TARGET OMP_TEAMS OMP_DISTRIBUTE OMP_PARALLEL OMP_FOR OMP_SIMD target_teams_distribute_parallel_for_simd_clause_optseq '\n'
+    PRAGMA_OMP OMP_TARGET OMP_TEAMS OMP_DISTRIBUTE OMP_PARALLEL OMP_FOR OMP_SIMD 
+                    target_teams_distribute_parallel_for_simd_clause_optseq '\n'
     {
-      //$$ = OmpDirective(DCTARGETTEAMSDISTPARFORSIMD, $8); TODO DCTARGETTEAMSDISTPARFORSIMD
+      $$ = OmpDirective(DCTARGETTEAMSDISTPARFORSIMD, $8);
     }
 ;
 
@@ -4598,25 +4516,81 @@ target_teams_distribute_parallel_for_simd_clause_optseq:
     {
       $$ = NULL;
     }
-  | target_teams_distribute_parallel_for_simd_clause_optseq target_teams_distribute_parallel_for_simd_clause
+  | target_teams_distribute_parallel_for_simd_clause_optseq 
+    target_teams_distribute_parallel_for_simd_clause
     {
       $$ = OmpClauseList($1, $2);
     }
-  | target_teams_distribute_parallel_for_simd_clause_optseq ',' target_teams_distribute_parallel_for_simd_clause
+  | target_teams_distribute_parallel_for_simd_clause_optseq ',' 
+    target_teams_distribute_parallel_for_simd_clause
     {
       $$ = OmpClauseList($1, $3);
     }
 ;
 
 target_teams_distribute_parallel_for_simd_clause:
-    unique_target_clause
+    unique_target_clause                      { $$ = $1; }
+  | teams_distribute_parallel_for_simd_clause { $$ = $1; }
+  | nowait_clause                             { $$ = $1; }
+  | depend_clause                             { $$ = $1; }
+;
+
+/* OpenMP V4.5 2.11.6 page 131 */
+target_parallel_for_construct:
+    target_parallel_for_directive iteration_statement_for
     {
-      $$ = $1;
+      $$ = OmpConstruct(DCTARGETPARFOR, $1, $2);
+      __has_target = 1;
+      codetargs_kernel_add($$);
     }
-  | teams_distribute_parallel_for_simd_clause
+;
+
+/* OpenMP V4.5 2.11.6 page 131 */
+target_parallel_for_directive:
+    PRAGMA_OMP OMP_TARGET OMP_PARALLEL OMP_FOR target_parallel_for_clause_optseq '\n'
     {
-      $$ = $1;
+      $$ = OmpDirective(DCTARGETPARFOR, $5);
     }
+;
+
+target_parallel_for_clause_optseq:
+    // empty
+    {
+      $$ = NULL;
+    }
+  | target_parallel_for_clause_optseq target_parallel_for_clause
+    {
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpClauseList($1, $2);
+      #else
+        if ($2->type==OCTAG){
+          parse_warning("tag clause ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1;
+        }else
+          $$ = OmpClauseList($1, $2);
+      #endif
+    }
+  | target_parallel_for_clause_optseq ',' target_parallel_for_clause
+    {
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpClauseList($1, $3);
+      #else
+        if ($3->type==OCTAG){
+          parse_warning("tag clause ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1;
+        }else
+          $$ = OmpClauseList($1, $3);
+      #endif
+    }
+;
+
+target_parallel_for_clause:
+    unique_target_clause { $$ = $1; }
+  | parallel_for_clause  { $$ = $1; }
+  | depend_clause        { $$ = $1; }
+  | nowait_clause        { $$ = $1; }
 ;
 
 /* OpenMP V3.0 */
@@ -4638,96 +4612,105 @@ task_directive:
 
 /* OpenMP V3.0 */
 task_clause_optseq:
-    // empty
-    {
-      $$ = NULL;
-    }
-  | task_clause_optseq task_clause
-    {
-      $$ = OmpClauseList($1, $2);
-    }
-  | task_clause_optseq ',' task_clause
-    {
-      $$ = OmpClauseList($1, $3);
-    }
+    /* empty */ { $$ = NULL; }
+  | task_clause_optseq task_clause { $$ = OmpClauseList($1, $2); }
+  | task_clause_optseq ',' task_clause { $$ = OmpClauseList($1, $3); }
 ;
 
 /* OpenMP V3.0 */
 task_clause:
-    unique_task_clause
-    {
-      $$ = $1;
-    }
-  | data_default_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_in_clause
-    {
-      $$ = $1;
-    }
-  | data_sharing_clause
-    {
-      $$ = $1;
-    }
-  | depend_clause
-    {
-      $$ = $1;
-    }
+    unique_task_clause           { $$ = $1; }
+  | if_clause                    { $$ = $1; }
+  | data_default_clause          { $$ = $1; }
+  | data_privatization_clause    { $$ = $1; }
+  | data_privatization_in_clause { $$ = $1; }
+  | data_sharing_clause          { $$ = $1; }
+  | depend_clause                { $$ = $1; }
+  | inreduction_clause           { $$ = $1; }
 ;
 
-/* OpenMP V3.0 */
+
 unique_task_clause:
-    if_clause
-    {
-      $$ = $1;
-    }
-  | OMP_FINAL '(' { sc_pause_openmp(); } expression ')'
+    /* OpenMP V3.0 */
+    OMP_FINAL{ sc_pause_openmp(); } paren_dirnamemod_and_expr
     {
       sc_start_openmp();
-      $$ = FinalClause($4);
-    }
-  | OMP_UNTIED
+      $$ = add_modifier(FinalClause($3->left), $3->opid);
+      free($3);
+		}
+  | OMP_UNTIED paren_dirnamemod_maybe
     {
-      $$ = PlainClause(OCUNTIED);
+      $$ = add_modifier(PlainClause(OCUNTIED), $2);
     }
-  | OMP_MERGEABLE
+  | OMP_MERGEABLE paren_dirnamemod_maybe
     {
-      $$ = PlainClause(OCMERGEABLE);
+      $$ = add_modifier(PlainClause(OCMERGEABLE), $2);
     }
   | /* OpenMP V4.5 2.9.1 page 83 */
-    OMP_PRIORITY '(' expression ')'
+    OMP_PRIORITY { sc_pause_openmp(); } paren_dirnamemod_and_expr
     {
-      $$ = PriorityClause($3);
-    }
+      sc_start_openmp();
+      $$ = add_modifier(PriorityClause($3->left), $3->opid);
+      free($3);
+		}
 ;
 
+/* OpenMP V4.0 2.11.1.1 page 116 */
+/* Because the reduction op is not (yet?) stored as a modifier,
+ * we have to only keep the dirname modifier (if any).
+ * TODO: add reduction ops to rest of modifiers. 
+ */
 depend_clause:
-    /* OpenMP V4.0 2.11.1.1 page 116 */
-    OMP_DEPEND '(' dependence_type { sc_pause_openmp(); } ':' variable_array_section_list ')'
+    OMP_DEPEND '(' dependence_type
+                     { sc_pause_openmp(); } ':' variable_array_section_list ')'
     {
       sc_start_openmp();
       $$ = DependClause($3, $6);
+		}
+  | OMP_DEPEND '(' dirname_modifier ',' dependence_type 
+                     { sc_pause_openmp(); } ':' variable_array_section_list ')'
+    {
+      sc_start_openmp();
+      $$ = add_modifier(DependClause($5, $8), $3);
+		}
+  | OMP_DEPEND '(' dependence_type ',' dirname_modifier 
+                     { sc_pause_openmp(); } ':' variable_array_section_list ')'
+    {
+      sc_start_openmp();
+      $$ = add_modifier(DependClause($3, $8), $5);
     }
 ;
 
 /* OpenMP V4.0 2.11.1.1 page 116 */
 dependence_type:
-    OMP_IN
+    OMP_IN { $$ = OC_in; }
+  | OMP_OUT { $$ = OC_out; }
+  | OMP_INOUT { $$ = OC_inout; }
+;
+
+/* OpenMP 5.0 2.19.5.6 page 303 */
+/* Because the reduction op is not (yet?) stored as a modifier,
+ * we have to only keep the dirname modifier (if any).
+ * TODO: add reduction ops to rest of modifiers. 
+ */
+inreduction_clause:
+    OMP_INREDUCTION '(' reduction_identifier
+                     { sc_pause_openmp(); } ':' variable_array_section_list ')'
     {
-      $$ = OC_in;
-    }
-  | OMP_OUT
+      sc_start_openmp();
+      $$ = InReductionClause($3, $6);
+		}
+  | OMP_INREDUCTION '(' dirname_modifier ',' reduction_identifier 
+                     { sc_pause_openmp(); } ':' variable_array_section_list ')'
     {
-      $$ = OC_out;
-    }
-  | OMP_INOUT
+      sc_start_openmp();
+      $$ = add_modifier(InReductionClause($5, $8), $3);
+		}
+  | OMP_INREDUCTION '(' reduction_identifier ',' dirname_modifier 
+                     { sc_pause_openmp(); } ':' variable_array_section_list ')'
     {
-      $$ = OC_inout;
+      sc_start_openmp();
+      $$ = add_modifier(InReductionClause($3, $8), $5);
     }
 ;
 
@@ -4753,47 +4736,42 @@ parallel_for_clause_optseq:
     }
   | parallel_for_clause_optseq parallel_for_clause
     {
-      $$ = OmpClauseList($1, $2);
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpClauseList($1, $2);
+      #else
+        if ($2->type==OCTAG){
+          parse_warning("tag clause ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1;
+        }else
+          $$ = OmpClauseList($1, $2);
+      #endif
     }
   | parallel_for_clause_optseq ',' parallel_for_clause
     {
-      $$ = OmpClauseList($1, $3);
+      #ifdef OMPI_OMP_EXT
+        $$ = OmpClauseList($1, $3);
+      #else
+        if ($3->type==OCTAG){
+          parse_warning("tag clause ignored;"
+                "activate it by configuring OMPi with -Dext=true\n");
+          $$ = $1;
+        }else
+          $$ = OmpClauseList($1, $3);
+      #endif
     }
 ;
 
 parallel_for_clause:
-    unique_parallel_clause
-    {
-      $$ = $1;
-    }
-  | unique_for_clause
-    {
-      $$ = $1;
-    }
-  | data_default_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_in_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_out_clause
-    {
-      $$ = $1;
-    }
-  | data_sharing_clause
-    {
-      $$ = $1;
-    }
-  | data_reduction_clause
-    {
-      $$ = $1;
-    }
+    unique_parallel_clause        { $$ = $1; }
+  | unique_for_clause             { $$ = $1; }
+  | if_clause                     { $$ = $1; }
+  | data_default_clause           { $$ = $1; }
+  | data_privatization_clause     { $$ = $1; }
+  | data_privatization_in_clause  { $$ = $1; }
+  | data_privatization_out_clause { $$ = $1; }
+  | data_sharing_clause           { $$ = $1; }
+  | data_reduction_clause         { $$ = $1; }
 ;
 
 parallel_sections_construct:
@@ -4827,34 +4805,14 @@ parallel_sections_clause_optseq:
 ;
 
 parallel_sections_clause:
-    unique_parallel_clause
-    {
-      $$ = $1;
-    }
-  | data_default_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_in_clause
-    {
-      $$ = $1;
-    }
-  | data_privatization_out_clause
-    {
-      $$ = $1;
-    }
-  | data_sharing_clause
-    {
-      $$ = $1;
-    }
-  | data_reduction_clause
-    {
-      $$ = $1;
-    }
+    unique_parallel_clause        { $$ = $1; }
+  | if_clause                     { $$ = $1; }
+  | data_default_clause           { $$ = $1; }
+  | data_privatization_clause     { $$ = $1; }
+  | data_privatization_in_clause  { $$ = $1; }
+  | data_privatization_out_clause { $$ = $1; }
+  | data_sharing_clause           { $$ = $1; }
+  | data_reduction_clause         { $$ = $1; }
 ;
 
 master_construct:
@@ -4903,10 +4861,12 @@ region_phrase:
 
 /* OpenMP V4.5, 2.13.2, p. 149 */
 hint_clause:
-    OMP_HINT '(' expression ')'
+    OMP_HINT { sc_pause_openmp(); } paren_dirnamemod_and_expr
     {
-      $$ = HintClause($3);
-    }
+      sc_start_openmp();
+      $$ = add_modifier(HintClause($3->left), $3->opid);
+      free($3);
+		}
 ;
 
 barrier_directive:
@@ -4933,10 +4893,52 @@ taskgroup_construct: //TODO where is it called from??? Put it on the TODO list
 ;
 
 /* OpenMP V4.0 2.12.5 page 126 */
+/* OpenMP V5.0 2.17.6 pgeg 232 */
 taskgroup_directive:
-    PRAGMA_OMP OMP_TASKGROUP'\n'
+    PRAGMA_OMP OMP_TASKGROUP taskgroup_clause_optseq '\n'
     {
-      $$ = OmpDirective(DCTASKGROUP, NULL);
+      $$ = OmpDirective(DCTASKGROUP, $3);
+    }
+;
+
+taskgroup_clause_optseq:
+    // empty
+    {
+      $$ = NULL;
+    }
+  | taskgroup_clause_optseq taskreduction_clause
+    {
+      $$ = OmpClauseList($1, $2);
+    }
+  | taskgroup_clause_optseq ',' taskreduction_clause
+    {
+      $$ = OmpClauseList($1, $3);
+    }
+;
+
+/* OpenMP 5.0 2.19.5.5 page 303 */
+/* Because the reduction op is not (yet?) stored as a modifier,
+ * we have to only keep the dirname modifier (if any).
+ * TODO: add reduction ops to rest of modifiers. 
+ */
+taskreduction_clause:
+    OMP_TASKREDUCTION '(' reduction_identifier
+                     { sc_pause_openmp(); } ':' variable_array_section_list ')'
+    {
+      sc_start_openmp();
+      $$ = TaskReductionClause($3, $6);
+		}
+  | OMP_TASKREDUCTION '(' dirname_modifier ',' reduction_identifier 
+                     { sc_pause_openmp(); } ':' variable_array_section_list ')'
+    {
+      sc_start_openmp();
+      $$ = add_modifier(TaskReductionClause($5, $8), $3);
+		}
+  | OMP_TASKREDUCTION '(' reduction_identifier ',' dirname_modifier 
+                     { sc_pause_openmp(); } ':' variable_array_section_list ')'
+    {
+      sc_start_openmp();
+      $$ = add_modifier(TaskReductionClause($3, $8), $5);
     }
 ;
 
@@ -4949,71 +4951,232 @@ taskyield_directive:
 ;
 
 atomic_construct:
-    atomic_directive expression_statement
+    atomic_directive statement
     {
       $$ = OmpConstruct(DCATOMIC, $1, $2);
     }
-//  | atomic_directive structured_block //TODO check
-//    {
-//      $$ = OmpConstruct(DCATOMIC, $1, $2); //TODO check that capture was provided?
-//    }
 ;
 
 atomic_directive:
-    PRAGMA_OMP OMP_ATOMIC atomic_clause_opt seq_cst_clause_opt '\n' //TODO change the clauses according to page 131 line 13
+    PRAGMA_OMP OMP_ATOMIC atomic_clause_optseq '\n'
     {
-      $$ = OmpDirective(DCATOMIC, NULL);  //TODO Check how to do it since it now has 2 clauses
+      $$ = OmpDirective(DCATOMIC, $3);
     }
 ;
 
-atomic_clause_opt:
+atomic_clause_optseq:
     // empty
     {
       $$ = NULL;
     }
-  | OMP_READ
+  | atomic_clause_optseq atomic_clause
     {
-      //$$ = TODO
+      $$ = OmpClauseList($1, $2);
     }
-  | OMP_WRITE
+  | atomic_clause_optseq ',' atomic_clause
     {
-      //$$ = TODO
+      $$ = OmpClauseList($1, $3);
     }
-  | OMP_UPDATE
+  | atomic_clause_optseq memory_order_clause
     {
-      //$$ = TODO
+      $$ = OmpClauseList($1, $2);
     }
-  | OMP_CAPTURE
+  | atomic_clause_optseq ',' memory_order_clause
     {
-      //$$ = TODO
+      $$ = OmpClauseList($1, $3);
     }
 ;
 
-/* OpenMP V4.0 2.12.6 page 132 */
-seq_cst_clause_opt:
-    // empty
+atomic_clause:
+    OMP_READ paren_dirnamemod_maybe { $$ = add_modifier(PlainClause(OCREAD), $2); }
+  | OMP_WRITE paren_dirnamemod_maybe { $$ = add_modifier(PlainClause(OCWRITE), $2); }
+  | OMP_UPDATE paren_dirnamemod_maybe { $$ = add_modifier(PlainClause(OCUPDATE), $2); }
+  | OMP_CAPTURE paren_dirnamemod_maybe { $$ = add_modifier(PlainClause(OCCAPTURE), $2); }
+  | OMP_COMPARE paren_dirnamemod_maybe { $$ = add_modifier(PlainClause(OCCOMPARE), $2); }
+  | OMP_WEAK paren_dirnamemod_maybe { $$ = add_modifier(PlainClause(OCWEAK), $2); }
+  | OMP_FAIL '(' dirname_modifier_opt fail_memmodel ')' 
+    { 
+      $$ = add_modifier(FailClause($4), $3);
+    }
+  | hint_clause    { $$ = $1; }
+;
+
+memory_order_clause:
+    seq_cst_clause { $$ = $1; }
+  | acq_rel_clause { $$ = $1; }
+  | acquire_clause { $$ = $1; }
+  | release_clause { $$ = $1; }
+  | relaxed_clause { $$ = $1; }
+;
+
+seq_cst_clause:
+		OMP_SEQ_CST paren_dirnamemod_maybe { $$ = add_modifier(PlainClause(OCSEQCST), $2); }
+;
+
+acq_rel_clause:
+		OMP_ACQ_REL paren_dirnamemod_maybe { $$ = add_modifier(PlainClause(OCACQREL), $2); }
+;
+
+acquire_clause:
+		OMP_ACQUIRE paren_dirnamemod_maybe { $$ = add_modifier(PlainClause(OCACQUIRE), $2); }
+;
+
+release_clause:
+		OMP_RELEASE paren_dirnamemod_maybe { $$ = add_modifier(PlainClause(OCRELEASE), $2); }
+;
+
+relaxed_clause:
+		OMP_RELAXED paren_dirnamemod_maybe { $$ = add_modifier(PlainClause(OCRELAXED), $2); }
+;
+
+/* OpenMP V5.1 2.8 page 104 */
+masked_construct:
+    masked_directive structured_block
+    {
+      $$ = OmpConstruct(DCMASKED, $1, $2);
+    }
+;
+
+masked_directive:
+    PRAGMA_OMP OMP_MASKED masked_clause_opt '\n'
+    {
+      $$ = OmpDirective(DCMASKED, $3);
+    }
+;
+
+masked_clause_opt:
+  // empty
     {
       $$ = NULL;
     }
-  | OMP_SEQ_CST
+  | filter_clause { $$ = $1; }	
+;
+
+/* OpenMP V5.0 2.4 page 60 */
+requires_directive:
+    PRAGMA_OMP OMP_REQUIRES requires_clause_optseq '\n'
     {
-      //$$ = TODO
+      $$ = OmpDirective(DCREQUIRES, $3);
+      if (stab->scopelevel != 0)
+				parse_error(1, "the #requires directive must be at file scope level.\n");
+    }
+;
+
+requires_clause_optseq:
+    unique_requires_clause { $$ = $1; }
+  | requires_clause_optseq unique_requires_clause
+    {
+      $$ = OmpClauseList($1, $2);
+    }
+  | requires_clause_optseq ',' unique_requires_clause
+    {
+      $$ = OmpClauseList($1, $3);
+    }
+;
+
+unique_requires_clause:
+    reverse_offload_clause { $$ = $1; }
+  | unified_address_clause { $$ = $1; }
+  | unified_shared_memory_clause { $$ = $1; }
+  | atomic_default_mem_order_clause { $$ = $1; }
+  | dynamic_allocators_clause { $$ = $1; }
+  | IDENTIFIER   /* FIXME: ??????? */
+    {
+	    if ((strncmp($1, "ext_", 4) != 0) || (strlen($1) == 4))
+	      parse_error(-1, "incorrect requirement clause `%s'.\n", $1);
+	    $$ = OmpExtClause(Symbol($1 + 4));
+    }
+;
+
+reverse_offload_clause:
+		OMP_REVERSE_OFFLOAD paren_dirnamemod_maybe
+		{
+			$$ = add_modifier(PlainClause(OCREVERSEOFFLOAD), $2);
+		}
+;
+
+unified_address_clause:
+		OMP_UNIFIED_ADDRESS paren_dirnamemod_maybe
+		{
+			$$ = add_modifier(PlainClause(OCUNIFIEDADDRESS), $2);
+		}
+;
+
+unified_shared_memory_clause:
+		OMP_UNIFIED_SHARED_MEMORY paren_dirnamemod_maybe
+		{
+			$$ = add_modifier(PlainClause(OCUNIFIEDSHAREDMEMORY), $2);
+		}
+;
+
+dynamic_allocators_clause:
+		OMP_DYNAMIC_ALLOCATORS paren_dirnamemod_maybe
+		{
+			$$ = add_modifier(PlainClause(OCDYNAMICALLOCATORS), $2);
+		}
+;
+
+defmemorder_type:
+		OMP_SEQ_CST
+		{
+			$$ = OC_seq_cst;
+		}
+	| OMP_ACQ_REL
+		{
+			$$ = OC_acq_rel;
+		}
+	| OMP_RELAXED
+		{
+			$$ = OC_relaxed;
+		}
+	| error
+		{
+			fprintf(stderr, "\t(unknown memory order).\n");
+			exit(1);
+		}
+;
+
+atomic_default_mem_order_clause:
+    OMP_ATOMIC_DEFAULT_MEM_ORDER '(' dirname_modifier_opt defmemorder_type ')'
+    {
+      $$ = add_modifier(AtomicDefaultMemOrderClause($4), $3);
     }
 ;
 
 flush_directive:
     PRAGMA_OMP OMP_FLUSH '\n'
     {
-      $$ = OmpFlushDirective(NULL);
+      $$ = OmpFlushDirective(NULL, NULL);
+    }
+  | PRAGMA_OMP OMP_FLUSH memory_order_clause '\n'
+    {
+      if ($3->type == OCRELAXED)
+        parse_error(1, "the 'relaxed' memory order clause is not allowed in "
+                       "#flush directives.\n");
+      $$ = OmpFlushDirective(NULL, $3);
     }
   | PRAGMA_OMP OMP_FLUSH flush_vars '\n'
     {
-      $$ = OmpFlushDirective($3);
+      $$ = OmpFlushDirective($3, NULL);
+    }
+  | PRAGMA_OMP OMP_FLUSH flush_vars memory_order_clause '\n'
+    {
+      if ($3 != NULL)
+        parse_error(1, "if a variable list is given, no memory order clauses "
+                       "are allowed\n\tin a #flush directive.\n");
+      if ($4->type == OCRELAXED)
+        parse_error(1, "the 'relaxed' memory order clause is not allowed in "
+                       "#flush directives.\n");
+      $$ = OmpFlushDirective(NULL, $4);
     }
 ;
 
 flush_vars:
-    '(' { sc_pause_openmp(); } variable_list ')'
+    '(' ')' 
+    { 
+      $$ = NULL; 
+    }
+  | '(' { sc_pause_openmp(); } variable_list ')'
     {
       sc_start_openmp();
       $$ = $3;
@@ -5039,9 +5202,10 @@ ordered_directive_full:
 ;
 
 ordered_directive_standalone:
-    PRAGMA_OMP OMP_ORDERED OMP_DEPEND '(' OMP_SOURCE ')' '\n'
+		/* depend(source) deprecated in v5.2 (doacross used instead) */
+    PRAGMA_OMP OMP_ORDERED OMP_DEPEND '(' dirname_modifier_opt OMP_SOURCE ')' '\n'
     {
-      $$ = OmpDirective(DCORDERED, DependClause(OC_source,NULL));
+      $$ = OmpDirective(DCORDERED, add_modifier(DependClause(OC_source,NULL), $5));
     }
   | PRAGMA_OMP OMP_ORDERED ordered_clause_optseq_standalone '\n'
     {
@@ -5067,22 +5231,16 @@ ordered_clause_optseq_full:
 
 /* OpenMP V4.5 2.13.8, p. 166 */
 ordered_clause_type_full:
-    OMP_THREADS
-    {
-      $$ = PlainClause(OCTHREADS);
+    OMP_THREADS paren_dirnamemod_maybe 
+    { 
+      $$ = add_modifier(PlainClause(OCTHREADS), $2); 
     }
-  | OMP_SIMD
-    {
-      //TODO
-    }
+  | OMP_SIMD paren_dirnamemod_maybe { /* TODO */ }
 ;
 
 /* OpenMP V4.5 2.13.8, p. 166 */
 ordered_clause_optseq_standalone:
-    ordered_clause_depend_sink
-    {
-      $$ = $1;
-    }
+    ordered_clause_depend_sink { $$ = $1; }
   | ordered_clause_optseq_standalone ordered_clause_depend_sink
     {
       $$ = OmpClauseList($1, $2);
@@ -5094,19 +5252,27 @@ ordered_clause_optseq_standalone:
 ;
 
 /* OpenMP V4.5 2.13.8, p. 166 */
+/* deprecated in v5.2 (doacross used instead) */
 ordered_clause_depend_sink:
     OMP_DEPEND '(' OMP_SINK ':' sink_vec ')'
     {
       $$ = DependClause(OC_sink, NULL);
       $$->u.expr = $5;
     }
+  | OMP_DEPEND '(' dirname_modifier ',' OMP_SINK ':' sink_vec ')'
+    {
+      $$ = add_modifier(DependClause(OC_sink, NULL), $3);
+      $$->u.expr = $7;
+    }
+  | OMP_DEPEND '(' OMP_SINK ',' dirname_modifier ':' sink_vec ')'
+    {
+      $$ = add_modifier(DependClause(OC_sink, NULL), $5);
+      $$->u.expr = $7;
+    }
 ; 
 
 sink_vec:
-    sink_vec_elem  
-    {
-      $$ = $1;
-    }
+    sink_vec_elem   { $$ = $1; }
   | sink_vec_elem ',' sink_vec
     { 
       $$ = CommaList($1, $3);
@@ -5118,7 +5284,7 @@ sink_vec_elem:
     {
       if (checkDecls)
         check_uknown_var($1);
-      $$ = BinaryOperator(BOP_add, IdentName($1), numConstant(0));
+      $$ = BinaryOperator(BOP_add, IdentName($1), ZeroExpr());
     }
   | IDENTIFIER '+' multiplicative_expression
     {
@@ -5135,7 +5301,7 @@ sink_vec_elem:
 ;
 
 /* OpenMP V4.0 2.13.1 page 140 */
-cancel_directive: //TODO not called from anywhere
+cancel_directive:
     PRAGMA_OMP OMP_CANCEL construct_type_clause '\n'
     {
       $$ = OmpDirective(DCCANCEL, $3);
@@ -5171,343 +5337,17 @@ construct_type_clause:
 
 /* OpenMP V4.0 2.13.2 page 143 */
 cancellation_point_directive: //TODO not called from anywhere
-    PRAGMA_OMP_CANCELLATIONPOINT construct_type_clause '\n'
+    PRAGMA_OMP OMP_CANCELLATIONPOINT construct_type_clause '\n'
     {
-      $$ = OmpDirective(DCCANCELLATIONPOINT, $2);
+      $$ = OmpDirective(DCCANCELLATIONPOINT, $3);
     }
 ;
 
 threadprivate_directive:
-    PRAGMA_OMP_THREADPRIVATE { sc_pause_openmp(); } '(' thrprv_variable_list ')' { sc_start_openmp(); } '\n'
+    PRAGMA_OMP OMP_THREADPRIVATE { sc_pause_openmp(); } '(' 
+                            thrprv_variable_list ')' { sc_start_openmp(); } '\n'
     {
-      $$ = OmpThreadprivateDirective($4);
-    }
-;
-
-/* OpenMP V4.0 2.15 page 180 */
-declare_reduction_directive:
-    PRAGMA_OMP OMP_DECLARE OMP_REDUCTION '(' reduction_identifier ':' reduction_type_list ':' { sc_pause_openmp(); } expression ')' { sc_start_openmp(); } initializer_clause_opt '\n'
-    {
-      //$$ = TODO
-    }
-;
-
-reduction_identifier:
-    IDENTIFIER
-    {
-      parse_error(1, "user-defined reductions are not implemented yet.\n");
-      //$$ = OC_identifier TODO
-      //Symbol($2);  TODO
-    }
-  | 
-    '+'
-    {
-      $$ = OC_plus;
-    }
-  | '*'
-    {
-      $$ = OC_times;
-    }
-  | '-'
-    {
-      $$ = OC_minus;
-    }
-  | '&'
-    {
-      $$ = OC_band;
-    }
-  | '^'
-    {
-      $$ = OC_xor;
-    }
-  | '|'
-    {
-      $$ = OC_bor;
-    }
-  | AND_OP
-    {
-      $$ = OC_land;
-    }
-  | OR_OP
-    {
-      $$ = OC_lor;
-    }
-  | OMP_MIN
-    {
-      $$ = OC_min;
-    }
-  | OMP_MAX
-    {
-      $$ = OC_max;
-    }
-;
-
-reduction_type_list:
-    type_specifier
-    {
-      //TODO
-    }
-  | reduction_type_list ',' type_specifier
-    {
-      //TODO
-    }
-;
-
-initializer_clause_opt:
-    // empty
-    {
-      $$ = NULL;
-    }
-  | OMP_INITIALIZER '(' IDENTIFIER '=' conditional_expression ')'
-    {
-        //TODO must check if identifier is omp_priv and that conditional
-        //expression contains only omp_priv and omp_orig variables
-    }
-  | OMP_INITIALIZER '(' IDENTIFIER '(' argument_expression_list ')' ')'
-    {
-      //TODO in argument_expression_list one of the variables must be &omp_priv
-      // TODO check ox_funccall_expression
-      //$$ = strcmp($1, "main") ?
-      //       FunctionCall(IdentName($1), $3) :
-      //       FunctionCall(IdentName(MAIN_NEWNAME), $3);
-    }
-;
-
-data_default_clause:
-    OMP_DEFAULT '(' OMP_SHARED ')'
-    {
-      $$ = DefaultClause(OC_defshared);
-    }
-  | OMP_DEFAULT '(' OMP_NONE ')'
-    {
-      $$ = DefaultClause(OC_defnone);
-    }
-  | /* Clause added for Aggelo's auto scoping */
-    OMP_DEFAULT '(' OMP_AUTO ')'
-    {
-      $$ = DefaultClause(OC_auto); //I'm using the existing subtype (Alexandros)
-    }
-;
-
-data_privatization_clause:
-    OMP_PRIVATE { sc_pause_openmp(); } '(' variable_list ')'
-    {
-      sc_start_openmp();
-      $$ = VarlistClause(OCPRIVATE, $4);
-    }
-;
-
-data_privatization_in_clause:
-    OMP_FIRSTPRIVATE { sc_pause_openmp(); } '(' variable_list ')'
-    {
-      sc_start_openmp();
-      $$ = VarlistClause(OCFIRSTPRIVATE, $4);
-    }
-;
-
-data_privatization_out_clause:
-    OMP_LASTPRIVATE { sc_pause_openmp(); } '(' variable_list ')'
-    {
-      sc_start_openmp();
-      $$ = VarlistClause(OCLASTPRIVATE, $4);
-    }
-;
-
-data_sharing_clause:
-    OMP_SHARED { sc_pause_openmp(); } '(' variable_list ')'
-    {
-      sc_start_openmp();
-      $$ = VarlistClause(OCSHARED, $4);
-    }
-;
-
-data_reduction_clause:
-    OMP_REDUCTION '(' reduction_identifier { sc_pause_openmp(); } 
-      ':' variable_array_section_list ')'
-    {
-      sc_start_openmp();
-      $$ = ReductionClause($3, $6);
-    }
-;
-
-if_clause:
-    OMP_IF '(' { sc_pause_openmp(); } expression ')'
-    {
-      sc_start_openmp();
-      $$ = IfClause($4, OCM_none);
-    }
-  /* OpenMP V4.5 2.12 page 147 */
-  | OMP_IF '(' if_related_construct ':' { sc_pause_openmp(); } expression ')'
-    {
-      sc_start_openmp();
-      $$ = IfClause($6, $3);
-    }
-;
-
-if_related_construct:
-    OMP_PARALLEL { $$ = OCM_parallel; }
-  | OMP_TASK { $$ = OCM_task; }
-  | OMP_TARGET { $$ = OCM_target; }
-  | OMP_TARGET OMP_DATA { $$ = OCM_targetdata; }
-  | OMP_TARGET OMP_ENTER OMP_DATA { $$ = OCM_targetenterdata; }
-  | OMP_TARGET OMP_EXIT OMP_DATA { $$ = OCM_targetexitdata; }
-  | OMP_TARGET OMP_UPDATE { $$ = OCM_targetupdate; }
-  | OMP_CANCEL { $$ = OCM_cancel; }
-;
-
-collapse_clause:
-    OMP_COLLAPSE '(' expression /* CONSTANT */ ')'   /* OpenMP V3.0 */
-    {
-      int n = 0, er = 0;
-      if (xar_expr_is_constant($3))
-      {
-        n = xar_calc_int_expr($3, &er);
-        if (er) n = 0;
-      }
-      if (n <= 0)
-        parse_error(1, "invalid number in collapse() clause.\n");
-      $$ = CollapseClause(n);
-    }
-;
-
-variable_list:
-    IDENTIFIER
-    {
-      if (checkDecls)
-        if (symtab_get(stab, Symbol($1), IDNAME) == NULL)
-          parse_error(-1, "unknown identifier `%s'.\n", $1);
-      $$ = IdentifierDecl( Symbol($1) );
-    }
-  | variable_list ',' IDENTIFIER
-    {
-      if (checkDecls)
-        if (symtab_get(stab, Symbol($3), IDNAME) == NULL)
-          parse_error(-1, "unknown identifier `%s'.\n", $3);
-      $$ = IdList($1, IdentifierDecl( Symbol($3) ));
-    }
-;
-
-variable_array_section_list:
-    varid_or_array_section
-    {
-      $$ = $1;
-    }
-  | variable_array_section_list ',' varid_or_array_section
-    {
-      ompxli l = $1;
-      
-      for (; l->next; l = l->next) ;  /* Till the end */
-      l->next = $3;
-      $$ = $1;
-    }
-;
-
-varid_or_array_section:
-    IDENTIFIER
-    {
-      if (checkDecls)
-        if (symtab_get(stab, Symbol($1), IDNAME) == NULL)
-          parse_error(-1, "unknown identifier `%s'.\n", $1);
-      $$ = PlainXLI( Symbol($1) );
-    }
-  | IDENTIFIER array_section_slice_list
-    {
-      if (checkDecls)
-        if (symtab_get(stab, Symbol($1), IDNAME) == NULL)
-          parse_error(-1, "unknown identifier `%s'.\n", $1);
-      $$ = ArraySection( Symbol($1), $2 );
-    }
-;
-
-/* OpenMP V4.5 2.1 page 27.
- * This is what OpenMP calls an "extended list"; we store it in an xli list;
- * it is only used in the to() clause of the new declare target directives.
- */  
-funcname_variable_array_section_list:
-    funcvarid_or_array_section
-    {
-      $$ = $1;
-    }
-  | funcname_variable_array_section_list ',' funcvarid_or_array_section
-    {
-      ompxli l = $1;
-      
-      for (; l->next; l = l->next) ;  /* Till the end */
-      l->next = $3;
-      $$ = $1;
-    }
-;
-
-funcvarid_or_array_section:
-    IDENTIFIER
-    {
-      /* No check for known identifiers since constuct can be anywhere */
-      $$ = PlainXLI( Symbol($1) );
-    }
-  | IDENTIFIER array_section_slice_list
-    {
-      /* No check for known identifiers since constuct can be anywhere */
-      $$ = ArraySection( Symbol($1), $2 );
-    }
-;
-
-array_section_slice_list:
-    array_section_slice_list '[' { sc_pause_openmp(); } array_section_slice ']'
-    {
-      omparrdim d = $1;
-      
-      sc_start_openmp();
-      for (; d->next; d = d->next) ;  /* Till the end */
-      d->next = $4;
-      $$ = $1;
-    }
-  | '[' { sc_pause_openmp(); } array_section_slice ']'
-    {
-      sc_start_openmp();
-      $$ = $3;
-    }
-;
-
-array_section_slice:
-    expression ':' expression
-    {
-      $$ = OmpArrDim($1, $3);
-    }
-  | expression ':'
-    {
-      $$ = OmpArrDim($1, NULL);
-    }
-  | expression
-    {
-      $$ = OmpArrDim($1, numConstant(1));
-    }
-  | ':' expression
-    {
-      $$ = OmpArrDim(numConstant(0), $2);
-    }
-  | ':' 
-    {
-      $$ = OmpArrDim(numConstant(0), NULL);
-    }
- ;
-
-
-procbind_clause:
-    OMP_PROCBIND '(' OMP_MASTER ')'
-    {
-      $$ = ProcBindClause(OC_bindmaster);
-    }
-  | OMP_PROCBIND '(' OMP_PRIMARY ')'
-    {
-      $$ = ProcBindClause(OC_bindprimary);
-    }
-  | OMP_PROCBIND '(' OMP_CLOSE ')'
-    {
-      $$ = ProcBindClause(OC_bindclose);
-    }
-  | OMP_PROCBIND '(' OMP_SPREAD ')'
-    {
-      $$ = ProcBindClause(OC_bindspread);
+      $$ = OmpThreadprivateDirective($5);
     }
 ;
 
@@ -5555,6 +5395,311 @@ thrprv_variable_list:
     }
 ;
 
+/* OpenMP V4.0 2.15 page 180 */
+declare_reduction_directive:
+    PRAGMA_OMP OMP_DECLARE OMP_REDUCTION '(' reduction_identifier ':' 
+                   reduction_type_list ':' { sc_pause_openmp(); } expression ')' 
+                   { sc_start_openmp(); } initializer_clause_opt '\n'
+    {
+      //$$ = TODO
+    }
+;
+
+reduction_identifier:
+    IDENTIFIER
+    {
+      parse_error(1, "user-defined reductions are not implemented yet.\n");
+      //$$ = OC_identifier TODO
+      //Symbol($2);  TODO
+    }
+  | '+' { $$ = OC_plus; }
+  | '*' { $$ = OC_times; }
+  | '-' { $$ = OC_minus; }
+  | '&' { $$ = OC_band; }
+  | '^' { $$ = OC_xor; }
+  | '|' { $$ = OC_bor; }
+  | AND_OP { $$ = OC_land; }
+  | OR_OP { $$ = OC_lor; }
+  | OMP_MIN { $$ = OC_min; }
+  | OMP_MAX { $$ = OC_max; }
+;
+
+reduction_type_list:
+    type_specifier
+    {
+      //TODO
+    }
+  | reduction_type_list ',' type_specifier
+    {
+      //TODO
+    }
+;
+
+initializer_clause_opt:
+    // empty
+    {
+      $$ = NULL;
+    }
+  | OMP_INITIALIZER '(' IDENTIFIER '=' conditional_expression ')'
+    {
+        //TODO must check if identifier is omp_priv and that conditional
+        //expression contains only omp_priv and omp_orig variables
+    }
+  | OMP_INITIALIZER '(' IDENTIFIER '(' argument_expression_list ')' ')'
+    {
+      //TODO in argument_expression_list one of the variables must be &omp_priv
+      // TODO check ox_funccall_expression
+      //$$ = strcmp($1, "main") ?
+      //       FunctionCall(IdentName($1), $3) :
+      //       FunctionCall(IdentName(MAIN_NEWNAME), $3);
+    }
+;
+
+/* new-directive.sh:directives */
+
+data_default_clause:
+    OMP_DEFAULT '(' dirname_modifier_opt OMP_SHARED ')'
+    {
+      $$ = add_modifier(DefaultClause(OC_defshared), $3);
+    }
+  | OMP_DEFAULT '(' dirname_modifier_opt OMP_NONE ')'
+    {
+      $$ = add_modifier(DefaultClause(OC_defnone), $3); 
+    }
+  | /* Clause added for Aggelo's auto scoping */
+    OMP_DEFAULT '(' dirname_modifier_opt OMP_AUTO ')'
+    {
+      $$ = add_modifier(DefaultClause(OC_auto), $3); 
+    }
+;
+
+data_privatization_clause:
+    OMP_PRIVATE { sc_pause_openmp(); } paren_dirnamemod_and_varlist
+    {
+      sc_start_openmp();
+      $3->type = OCPRIVATE;
+      $$ = $3;
+		}
+;
+
+data_privatization_in_clause:
+    OMP_FIRSTPRIVATE { sc_pause_openmp(); } paren_dirnamemod_and_varlist
+    {
+      sc_start_openmp();
+      $3->type = OCFIRSTPRIVATE;
+      $$ = $3;
+		}
+;
+
+data_privatization_out_clause:
+    OMP_LASTPRIVATE { sc_pause_openmp(); } paren_dirnamemod_and_varlist
+    {
+      sc_start_openmp();
+      $3->type = OCLASTPRIVATE; 
+      $$ = $3;
+		}
+;
+
+data_sharing_clause:
+    OMP_SHARED { sc_pause_openmp(); } paren_dirnamemod_and_varlist
+    {
+      sc_start_openmp();
+      $3->type = OCSHARED;
+      $$ = $3;
+		}
+;
+
+/* OpenMP V5.0 2.19.5.4 page 300 */
+data_reduction_clause:
+    OMP_REDUCTION '(' data_reduction_modifier_seq { sc_pause_openmp(); } 
+      ':' variable_array_section_list ')'
+    {
+      int opid;
+      
+      sc_start_openmp();
+      opid = check_data_reduction_modifiers($3);
+      $$ = ReductionClause(opid, $6);
+      $$->modifs = $3;
+    }
+;
+
+data_reduction_modifier_seq:
+    data_reduction_modifier
+    {
+      $$ = intvec_new_withelems(1, $1);
+    }
+  | data_reduction_modifier_seq ',' data_reduction_modifier
+    {
+      $$ = intvec_append($1, 1, $3);
+    }
+;
+
+data_reduction_modifier:
+    reduction_identifier { $$ = ReductionidModifier($1); }
+  | dirname_modifier 
+    { 
+      $$ = (UnpackModifier($1) == DCTASK) ? OCM_task : $1; 
+    }
+  | OMP_DEFAULT   { $$ = OCM_default; }
+/*| OMP_TASK      { $$ = OCM_task; } shadowed by dirname modifier */
+  | OMP_INSCAN    { $$ = OCM_inscan; }
+;
+
+
+if_clause:
+    OMP_IF '(' { sc_pause_openmp(); } expression ')'
+    {
+      sc_start_openmp();
+      $$ = IfClause($4);
+    }
+  /* OpenMP V4.5 2.12 page 147 */
+  | OMP_IF '(' dirname_modifier ':' { sc_pause_openmp(); } expression ')'
+    {
+      sc_start_openmp();
+      $$ = IfClause($6);
+      /* TODO: use dirname_modifier */
+      $$->modifs = intvec_new_withelems(1, $3);
+    }
+;
+
+/* OpenMP V3.0 */
+collapse_clause:
+    OMP_COLLAPSE { sc_pause_openmp(); } paren_dirnamemod_and_expr
+    {
+      int n = 0, er = 0;
+      sc_start_openmp();
+      if (xar_expr_is_constant($3->left))
+      {
+        n = xar_calc_int_expr($3->left, &er);
+        if (er) n = 0;
+      }
+      if (n <= 0)
+        parse_error(1, "invalid number in collapse() clause.\n");
+      $$ = add_modifier(CollapseClause(n), $3->opid);
+      free($3);
+    }
+;
+
+variable_list:
+    IDENTIFIER
+    {
+      if (checkDecls)
+        if (symtab_get(stab, Symbol($1), IDNAME) == NULL)
+          parse_error(-1, "unknown identifier `%s'.\n", $1);
+      $$ = IdentifierDecl( Symbol($1) );
+    }
+  | variable_list ',' IDENTIFIER
+    {
+      if (checkDecls)
+        if (symtab_get(stab, Symbol($3), IDNAME) == NULL)
+          parse_error(-1, "unknown identifier `%s'.\n", $3);
+      $$ = IdList($1, IdentifierDecl( Symbol($3) ));
+    }
+;
+
+variable_array_section_list:
+    varid_or_array_section { $$ = $1; }
+  | variable_array_section_list ',' varid_or_array_section
+    {
+      ompxli l = $1;
+      
+      for (; l->next; l = l->next) ;  /* Till the end */
+      l->next = $3;
+      $$ = $1;
+    }
+;
+
+varid_or_array_section:
+    IDENTIFIER
+    {
+      if (checkDecls)
+        if (symtab_get(stab, Symbol($1), IDNAME) == NULL)
+          parse_error(-1, "unknown identifier `%s'.\n", $1);
+      $$ = PlainXLI( Symbol($1) );
+    }
+  | IDENTIFIER array_section_slice_list
+    {
+      if (checkDecls)
+        if (symtab_get(stab, Symbol($1), IDNAME) == NULL)
+          parse_error(-1, "unknown identifier `%s'.\n", $1);
+      $$ = ArraySection( Symbol($1), $2 );
+    }
+;
+
+/* OpenMP V4.5 2.1 page 27.
+ * This is what OpenMP calls an "extended list"; we store it in an xli list;
+ * it is only used in the to() clause of the new declare target directives.
+ */  
+funcname_variable_array_section_list:
+    funcvarid_or_array_section { $$ = $1; }
+  | funcname_variable_array_section_list ',' funcvarid_or_array_section
+    {
+      ompxli l = $1;
+      
+      for (; l->next; l = l->next) ;  /* Till the end */
+      l->next = $3;
+      $$ = $1;
+    }
+;
+
+funcvarid_or_array_section:
+    IDENTIFIER
+    {
+      /* No check for known identifiers since constuct can be anywhere */
+      $$ = PlainXLI( Symbol($1) );
+    }
+  | IDENTIFIER array_section_slice_list
+    {
+      /* No check for known identifiers since constuct can be anywhere */
+      $$ = ArraySection( Symbol($1), $2 );
+    }
+;
+
+array_section_slice_list:
+    array_section_slice_list '[' { sc_pause_openmp(); } array_section_slice ']'
+    {
+      omparrdim d = $1;
+      
+      sc_start_openmp();
+      for (; d->next; d = d->next) ;  /* Till the end */
+      d->next = $4;
+      $$ = $1;
+    }
+  | '[' { sc_pause_openmp(); } array_section_slice ']'
+    {
+      sc_start_openmp();
+      $$ = $3;
+    }
+;
+
+array_section_slice:
+    expression ':' expression { $$ = OmpArrDim($1, $3); }
+  | expression ':'            { $$ = OmpArrDim($1, NULL); }
+  | expression                { $$ = OmpArrDim($1, OneExpr()); }
+  | ':' expression            { $$ = OmpArrDim(ZeroExpr(), $2); }
+  | ':'                       { $$ = OmpArrDim(ZeroExpr(), NULL); }
+ ;
+
+procbind_clause:
+    OMP_PROCBIND '(' dirname_modifier_opt procbind_policy ')' 
+    { 
+      $$ = add_modifier(ProcBindClause($4), $3); 
+    }
+;
+
+procbind_policy:
+    OMP_PRIMARY { $$ = OC_bindprimary; }
+  | OMP_MASTER  { $$ = OC_bindprimary; }
+  | OMP_CLOSE   { $$ = OC_bindclose; }
+  | OMP_SPREAD  { $$ = OC_bindspread; }
+  /* Deprecated: OMP_MASTER { $$ = OC_bindprimary; }; also causes a conflict */
+  | error
+		{
+			parse_error(1, "unknown proc_bind policy.\n");
+			$$ = OC_bindprimary;  /* Default */
+		}
+;
+
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
  *                                                               *
@@ -5576,7 +5721,6 @@ ompix_directive:
     {
       $$ = OmpixConstruct(OX_DCTASKSCHEDULE, $1, NULL);
     }
-
 ;
 
 ox_tasksync_directive:
@@ -5656,17 +5800,14 @@ ox_scope_spec:
 ;
 
 ompix_construct:
-    ox_taskdef_construct
-    {
-      $$ = $1;
-    }
-  | ox_task_construct
-    {
-      $$ = $1;
-    }
+    ox_taskdef_construct { $$ = $1; }
+  | ox_task_construct { $$ = $1; }
+  | ox_procextern_construct { $$ = $1; }
+  | ox_tag_construct { $$ = $1; }
 ;
 
 /* 1 reduce-reduce here; it's benign but we'll improve it some day.. */
+/* 2025-08-20: Add < > to the callback block to stop the conflict */
 ox_taskdef_construct:
     ox_taskdef_directive normal_function_definition
     {
@@ -5679,10 +5820,10 @@ ox_taskdef_construct:
       scope_start(stab);   /* re-declare the arguments of the task function */
       ast_declare_function_params($2->u.declaration.decl);
     }
-    compound_statement
+    '<' compound_statement '>'
     {
       scope_end(stab);
-      $$ = OmpixTaskdef($1, $2, $4);
+      $$ = OmpixTaskdef($1, $2, $5);
       $$->l = $1->l;
     }
   | ox_taskdef_directive normal_function_definition
@@ -5739,10 +5880,7 @@ ox_taskdef_clause:
 ;
 
 ox_variable_size_list:
-    ox_variable_size_elem
-    {
-      $$ = $1;
-    }
+    ox_variable_size_elem { $$ = $1; }
   | ox_variable_size_list ',' ox_variable_size_elem
     {
       $$ = IdList($1, $3);
@@ -5774,7 +5912,7 @@ ox_task_construct:
     ox_task_directive IDENTIFIER '(' argument_expression_list ')' ';'
     {
       $$ = OmpixConstruct(OX_DCTASK, $1, 
-             FuncCallStmt(IdentName(strcmp($2,"main") ? $2 : MAIN_NEWNAME),$4));
+             FuncCallStmt(strcmp($2, "main") ? $2 : MAIN_NEWNAME, $4));
       $$->l = $1->l;
     }
 ;
@@ -5844,6 +5982,93 @@ ox_task_clause:
     }
 ;
 
+  /* Extern variables in the process model */
+ox_procextern_construct:
+    ox_procextern_directive
+    {
+      $$ = OmpixConstruct(OX_DCPROCEXT, $1, NULL);
+    }
+;
+
+ox_procextern_directive:
+    PRAGMA_OMPIX OMPIX_PROCEXTERN 
+    { sc_pause_ompix(); } '(' extern_variable_list ')' { sc_start_ompix(); } '\n'
+    {
+      $$ = OmpixDirective(OX_DCPROCEXT, NULL);
+      $$->varlist = $5;
+    }
+;
+
+extern_variable_list:
+    IDENTIFIER
+    {
+      stentry e = symtab_get(stab, Symbol($1), IDNAME);
+      
+      if (symtab_get(stab, Symbol($1), IDNAME) == NULL)
+        parse_error(-1, "unknown identifier `%s'.\n", $1);
+      if (e->scopelevel != 0)
+        parse_error(-1, "procshared directive should only be used for global "
+                        "variables (%s).\n", $1);
+      if (speclist_getspec(e->spec, STCLASSSPEC, SPEC_extern) == NULL)
+        parse_warning("variable `%s' is not declared as extern; ignoring\n", $1);
+      $$ = IdentifierDecl( Symbol($1) );
+    }
+  | extern_variable_list ',' IDENTIFIER
+    {
+      stentry e = symtab_get(stab, Symbol($3), IDNAME);
+      
+      if (symtab_get(stab, Symbol($3), IDNAME) == NULL)
+        parse_error(-1, "unknown identifier `%s'.\n", $3);
+      if (e->scopelevel != 0)
+        parse_error(-1, "procshared directive should only be used for global "
+                        "variables (%s).\n", $3);
+      if (speclist_getspec(e->spec, STCLASSSPEC, SPEC_extern) == NULL)
+        parse_warning("variable `%s' is not declared as extern; ignoring\n", $3);
+      $$ = IdList($1, IdentifierDecl( Symbol($3) ));
+    }
+;
+
+ox_tag_construct:
+    ox_tag_directive openmp_construct
+    {
+      $$ = OmpixConstruct(OX_DCTAG, $1, OmpStmt($2));
+    }
+  | ox_tag_directive ompix_construct
+    {
+      $$ = OmpixConstruct(OX_DCTAG, $1, OmpixStmt($2));
+    }
+;
+
+ox_tag_directive:
+    PRAGMA_OMPIX ox_tag_clause '\n'
+    {
+      $$ = OmpixDirective(OX_DCTAG, $2);
+    }
+;
+
+ox_tag_clause:
+    OMPIX_TAG '(' string_literal ')'
+    {
+      $$ = OmpixClause(OX_OCTAG, NULL, String($3));
+    }
+  | OMPIX_TAG '(' string_literal { sc_pause_ompix(); } ','  expression ')'
+    {
+      sc_start_ompix();
+      $$ = OmpixClause(OX_OCTAG, NULL, CommaList(String($3), $6));
+    }
+;
+
+tag_clause:
+    OMPIX_TAG '(' string_literal ')'
+    {
+      $$ = TagClause(String($3));
+    }
+  | OMPIX_TAG '(' string_literal { sc_pause_openmp(); } ','  expression ')'
+    {
+      sc_start_openmp();
+      $$ = TagClause(CommaList(String($3), $6));
+    }
+;
 
 %%
 
@@ -5886,6 +6111,18 @@ char *strdupcat(char *first, char *second, int freethem)
 }
 
 
+/* This checks if e is a (parenthesized) identifier and it is known or not 
+ */
+void check_for_unknown_identifier(astexpr e)
+{
+	/* Unwrap parentheses */
+	for (; e && e->type == UOP && e->opid == UOP_paren; e = e->left)
+		;
+	if (e && e->type == IDENT && checkDecls)
+		check_uknown_var(e->u.sym->name);
+}
+
+
 /* Check whether the identifier is known or not
  */
 void check_uknown_var(char *name)
@@ -5896,7 +6133,6 @@ void check_uknown_var(char *name)
 			symtab_get(stab, s, FUNCNAME) == NULL)
 		parse_error(-1, "unknown identifier `%s'.\n", name);
 }
-
 
 
 /* See the "declaration" rule: if the last element of the list
@@ -6004,12 +6240,121 @@ void add_declaration_links(astspec s, astdecl d)
 }
 
 
-void  check_schedule(ompclsubt_e sched, ompclmod_e mod)
+void  check_schedule(ompclsubt_e sched, intvec_t mods)
 {
-	if (mod == OCM_none) return;
-	if (mod == OCM_nonmonotonic && sched != OC_dynamic && sched != OC_guided)
+	if (mods == NULL) return;
+	if (intvec_contains(mods, OCM_nonmonotonic) && 
+	    sched != OC_dynamic && sched != OC_guided)
 		parse_error(1, "nonmonotonic modifier is only allowed in dynamic or "
 		                 "guided schedules\n");
+}
+
+
+static void countredids(int *elem, bool isfirst, bool islast, void *arg)
+{
+	if (isfirst) *((int *) arg) = 0;
+	if (IsReductionidModifier(*elem))
+		(*((int *) arg))++;
+}
+
+static void countdirnamemods(int *elem, bool isfirst, bool islast, void *arg)
+{
+	if (isfirst) *((int *) arg) = 0;
+	if (IsDirnameModifier(*elem))
+		(*((int *) arg))++;
+}
+
+static void findredid(int *elem, bool isfirst, bool islast, void *arg)
+{
+	if (IsReductionidModifier(*elem))
+		(*((int *) arg)) = *elem;
+}
+
+/* Check if correct modifiers were given to a data reduction clause.
+ * It returs the reduction operation id.
+ */
+int check_data_reduction_modifiers(intvec_t v)
+{
+	int n = 0;
+	intvec_iterate(v, countredids, &n);
+	if (!v || n != 1)
+		parse_error(1, "reduction operator missing from reduction clause.\n");
+	intvec_iterate(v, countdirnamemods, &n);
+	if (n > 1)
+		parse_error(1, "multiple directive name modifiers in reduction clause.\n");
+	/* FIXME: we need to check many other things, too like # OCM_default, etc */
+	intvec_iterate(v, findredid, &n);
+	return UnpackModifier(n);
+}
+
+
+static void countmaptypes(int *elem, bool isfirst, bool islast, void *arg)
+{
+	if (isfirst) *((int *) arg) = 0;
+	if (IsMaptypeModifier(*elem))
+		(*((int *) arg))++;
+}
+
+static void findmaptype(int *elem, bool isfirst, bool islast, void *arg)
+{
+	if (IsMaptypeModifier(*elem))
+		(*((int *) arg)) = *elem;
+}
+
+/* Check if correct modifiers were given to a map clause.
+ * It returs the map type.
+ */
+int check_map_clause_modifiers(intvec_t v)
+{
+	int n = 0;
+	intvec_iterate(v, countdirnamemods, &n);
+	if (n > 1)
+		parse_error(1, "multiple directive name modifiers in map clause.\n");
+	n = 0;
+	intvec_iterate(v, countmaptypes, &n);
+	switch (n)
+	{
+		case 0:  return OC_tofrom;     /* default */
+		case 1:  intvec_iterate(v, findmaptype, &n);
+		         return UnpackModifier(n);
+		default: parse_error(1, "multiple map types met in map clause.\n");
+	}
+	return 0;
+}
+
+
+int mk_dirname_modifier(char *dirname)
+{
+	if (strcmp(dirname, "parallel") == 0) return DirnameModifier(DCPARALLEL);
+	if (strcmp(dirname, "for") == 0) return DirnameModifier(DCFOR);
+	if (strcmp(dirname, "sections") == 0) return DirnameModifier(DCSECTIONS);
+	if (strcmp(dirname, "single") == 0) return DirnameModifier(DCSINGLE);
+	if (strcmp(dirname, "master") == 0) return DirnameModifier(DCMASTER);
+	if (strcmp(dirname, "critical") == 0) return DirnameModifier(DCCRITICAL);
+	if (strcmp(dirname, "atomic") == 0) return DirnameModifier(DCATOMIC);
+	if (strcmp(dirname, "ordered") == 0) return DirnameModifier(DCORDERED);
+	if (strcmp(dirname, "barrier") == 0) return DirnameModifier(DCBARRIER);
+	if (strcmp(dirname, "flush") == 0) return DirnameModifier(DCFLUSH);
+	if (strcmp(dirname, "threadprivate") == 0) return DirnameModifier(DCTHREADPRIVATE);
+	if (strcmp(dirname, "task") == 0) return DirnameModifier(DCTASK);
+	if (strcmp(dirname, "taskwait") == 0) return DirnameModifier(DCTASKWAIT);
+	if (strcmp(dirname, "taskyield") == 0) return DirnameModifier(DCTASKYIELD);
+	if (strcmp(dirname, "simd") == 0) return DirnameModifier(DCSIMD);
+	if (strcmp(dirname, "distribute") == 0) return DirnameModifier(DCDISTRIBUTE);
+	if (strcmp(dirname, "target") == 0) return DirnameModifier(DCTARGET);
+	if (strcmp(dirname, "target_data") == 0) return DirnameModifier(DCTARGETDATA);
+	if (strcmp(dirname, "target_update") == 0) return DirnameModifier(DCTARGETUPDATE);
+	if (strcmp(dirname, "declare_target") == 0) return DirnameModifier(DCDECLARETARGET);
+	if (strcmp(dirname, "cancel") == 0) return DirnameModifier(DCCANCEL);
+	if (strcmp(dirname, "cancellation_point") == 0) return DirnameModifier(DCCANCELLATIONPOINT);
+	if (strcmp(dirname, "taskgroup") == 0) return DirnameModifier(DCTASKGROUP);
+	if (strcmp(dirname, "teams") == 0) return DirnameModifier(DCTEAMS);
+	if (strcmp(dirname, "target_enter_data") == 0) return DirnameModifier(DCTARGETENTERDATA);
+	if (strcmp(dirname, "target_exit_data") == 0) return DirnameModifier(DCTARGETEXITDATA);
+	if (strcmp(dirname, "requires") == 0) return DirnameModifier(DCREQUIRES);
+	if (strcmp(dirname, "masked") == 0) return DirnameModifier(DCMASKED);
+	if (strcmp(dirname, "error") == 0) return DirnameModifier(DCERROR);
+	return OCM_none;
 }
 
 

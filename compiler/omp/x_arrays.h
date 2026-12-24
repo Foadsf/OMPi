@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_arrays.h -- Utilities for arrays and array sections */
@@ -61,7 +61,8 @@ extern astexpr arr_section_baseelement(ompxli arrsec, astexpr base);
 
 #define arr_section_baseaddress(t) UOAddress(arr_section_baseelement(t,NULL))
 
-extern astexpr arr_section_offset(ompxli arrsec, symbol arrid);
+extern astexpr arr_section_offset_inbytes(ompxli arrsec, symbol arrid);
+extern astexpr arr_section_offset_inelems(ompxli arrsec);
 
 /**
  * The expression that gives the total number of ELEMENTS in an array section.

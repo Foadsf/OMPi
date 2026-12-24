@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_single.c */
@@ -33,7 +33,7 @@
 #include "x_clauses.h"
 #include "symtab.h"
 #include "ompi.h"
-
+#include "ast_assorted.h"
 
 /* The next 3 functions create the function calls along with their
  * arguments, needed to implement copyprivate.
@@ -115,15 +115,15 @@ void copyprivate_statements(ompcon t, aststmt *send, aststmt *recv)
 	/* Create the list of arguments */
 	nvars = copyprivate_arguments(t->directive->clauses, &sendargs, &recvargs);
 
-	*send = Expression(         /* ort_broadcast_private(n, sendvars... ) */
+	*send = Expression(         /* _ort_broadcast_private(n, sendvars... ) */
 	          FunctionCall(
-	            IdentName("ort_broadcast_private"),
+	            IdentName("_ort_broadcast_private"),
 	            CommaList(numConstant(nvars), sendargs)
 	          )
 	        );
-	*recv = Expression(         /* ort_copy_private(n, recvvars... ) */
+	*recv = Expression(         /* _ort_copy_private(n, recvvars... ) */
 	          FunctionCall(
-	            IdentName("ort_copy_private"),
+	            IdentName("_ort_copy_private"),
 	            CommaList(numConstant(nvars), recvargs)
 	          )
 	        );
@@ -135,6 +135,8 @@ void copyprivate_statements(ompcon t, aststmt *send, aststmt *recv)
  */
 void xform_single(aststmt *t)
 {
+	xform_ompcon_body((*t)->u.omp);
+
 	aststmt   s = (*t)->u.omp->body, parent = (*t)->parent, v,
 	          decls, inits = NULL,
 	                 cpsend, cprecv;
@@ -204,25 +206,25 @@ void xform_single(aststmt *t)
 	       v,
 	       BlockList(
 	         If(
-	           FunctionCall(IdentName("ort_mysingle"),
+	           FunctionCall(IdentName("_ort_mysingle"),
 	                        Constant(strdup(nw ? "1" : "0"))),
 	           s,
 	           NULL
 	         ),
-	         Call0_stmt("ort_leaving_single")
+	         Call0_stmt("_ort_leaving_single")
 	       )
 	     );
 
-	if (cp)              /* Must output copyprivate code */
-		*t = BlockList(*t, BlockList(BarrierCall(), cprecv));
+	if (cp)        /* Must output copyprivate code; OMPi needs to add a barrier */
+		*t = BlockList(*t, BlockList(BarrierCall(OMPIBAR_OMPIADDED), cprecv)); 
 
 	if (needbarrier)
-		*t = BlockList(*t, BarrierCall());
+		*t = BlockList(*t, BarrierCall(OMPBAR_IMPLICIT));
 	else
 		if (!nw)   /* We ditched the barrier; but should at least flush */
-			*t = BlockList(*t, Call0_stmt("ort_fence")); 
+			*t = BlockList(*t, Call0_stmt("_ort_fence")); 
 
 	if (!stlist)
 		*t = Compound(*t);
-	ast_stmt_parent(parent, *t);
+	(*t)->parent = parent;
 }

@@ -1,0 +1,34 @@
+/*
+  OMPi OpenMP Compiler
+  == Copyright since 2001, the OMPi Team
+  == Dept. of Computer Science & Engineering, University of Ioannina
+
+  This file is part of OMPi.
+
+  OMPi is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  OMPi is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with OMPi; if not, write to the Free Software
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+*/
+
+/* help.h
+ * Info and help functions
+ */
+ 
+#ifndef __HELP_H__
+#define __HELP_H__
+
+extern void help_OpenMP(int argc, char **argv);
+extern void help_ompicc(char *ompibin);
+extern void ompicc_error(int exitcode, char *format, ...);
+
+#endif /* __HELP_H__ */

@@ -57,3 +57,4 @@ The only thing that is system specific is the sysconf() call
 to obtain the number of available processors; try to find
 the particular parameter (man sysconf) for your special system,
 or OMPi will assume you have 1 cpu only.
+

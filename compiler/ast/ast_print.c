@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_print.c -- a non-reentrant way to print the AST onto a string buffer */
@@ -88,7 +88,24 @@ static void ast_stmt_iteration_prn(aststmt tree)
 		case SFOR:
 			str_printf(bf, "for (");
 			if (tree->u.iteration.init != NULL)
-				ast_stmt_prn(tree->u.iteration.init);
+			{
+				/* We dont do: ast_stmt_show(tree->u.iteration.init) to avoid the \n */
+				if (tree->u.iteration.init->type == EXPRESSION)
+				{
+					if (tree->u.iteration.init->u.expr != NULL)
+						ast_expr_prn(tree->u.iteration.init->u.expr);
+				}
+				else          /* Declaration */
+				{
+					ast_spec_prn(tree->u.iteration.init->u.declaration.spec);
+					if (tree->u.iteration.init->u.declaration.decl)
+					{
+						str_printf(bf, " ");
+						ast_decl_prn(tree->u.iteration.init->u.declaration.decl);
+					}
+				}
+				str_printf(bf, "; ");
+			}
 			else
 				str_printf(bf, " ; ");
 			if (tree->u.iteration.cond != NULL)
@@ -139,18 +156,16 @@ static void ast_stmt_selection_prn(aststmt tree)
 		case SIF:
 			str_printf(bf, "if (");
 			ast_expr_prn(tree->u.selection.cond);
-			str_printf(bf, ") { \n");
+			str_printf(bf, ")\n");
 			indlev++; indent();
 			ast_stmt_prn(tree->body);
 			indlev--;
-			str_printf(bf, "}\n");
 			if (tree->u.selection.elsebody)
 			{
 				indent();
-				str_printf(bf, "else {\n");
+				str_printf(bf, "else\n");
 				indlev++; indent();
 				ast_stmt_prn(tree->u.selection.elsebody);
-				str_printf(bf, "}\n");
 				indlev--;
 			}
 			break;
@@ -242,10 +257,30 @@ static void ast_stmt_prn(aststmt tree)
 			str_printf(bf, "}\n");
 			break;
 		case STATEMENTLIST:
+		{
+			aststmt ch;
+			bool lastdef = false;
+
+			/* If my rightmost child of the left subtree is a DECLARATION and
+			 * the leftmost child of my right subtree is not, then this is
+			 * where declarations end.
+			 */
+			for (ch = tree->u.next; ch && ch->type == STATEMENTLIST; ch = ch->body)
+				;
+			if (ch && ch->type == DECLARATION)
+			{
+				for (ch = tree->body; ch && ch->type == STATEMENTLIST; ch = ch->u.next)
+					;
+				if (ch && ch->type != DECLARATION)
+					lastdef = true;
+			}
 			ast_stmt_prn(tree->u.next);
+			if (lastdef)
+				str_printf(bf, "\n");    /* 1 empty line after the last declaration */
 			indent();
 			ast_stmt_prn(tree->body);
 			break;
+		}
 		case DECLARATION:
 			ast_spec_prn(tree->u.declaration.spec);
 			if (tree->u.declaration.decl)
@@ -389,14 +424,16 @@ static void ast_expr_prn(astexpr tree)
 			break;
 		case UOP:
 			str_printf(bf, "%s", UOP_symbols[tree->opid]);
-			if (tree->opid == UOP_sizeoftype || tree->opid == UOP_sizeof)
+			if (tree->opid == UOP_sizeoftype || tree->opid == UOP_alignoftype || 
+			    tree->opid == UOP_sizeof)
 				str_printf(bf, "(");
-			if (tree->opid == UOP_sizeoftype || tree->opid == UOP_typetrick)
+			if (tree->opid == UOP_sizeoftype || tree->opid == UOP_alignoftype || 
+			    tree->opid == UOP_typetrick)
 				ast_decl_prn(tree->u.dtype);
 			else
 				ast_expr_prn(tree->left);
-			if (tree->opid == UOP_paren || tree->opid == UOP_sizeoftype
-			    || tree->opid == UOP_sizeof)
+			if (tree->opid == UOP_paren || tree->opid == UOP_sizeoftype || 
+			    tree->opid == UOP_alignoftype || tree->opid == UOP_sizeof)
 				str_printf(bf, ")");
 			break;
 		case BOP:
@@ -468,10 +505,10 @@ static void ast_spec_prn(astspec tree)
 					if (tree->body)
 					{
 						str_printf(bf, " {\n");
-						indlev += 2 ; indent();
+						indlev++; indent();
 						ast_spec_prn(tree->body);
 						str_printf(bf, "\n");
-						indlev--; indent(); indlev--;
+						indlev--; indent(); 
 						str_printf(bf, "}");
 					}
 					break;
@@ -488,10 +525,9 @@ static void ast_spec_prn(astspec tree)
 					if (tree->u.decl)
 					{
 						str_printf(bf, " {\n");
-						indlev += 2; indent();
-						ast_decl_prn(tree->u.decl);
-						str_printf(bf, "\n");
-						indlev--; indent(); indlev--;
+						indlev++; indent();
+						ast_decl_prn(tree->u.decl);   /* Fields produce \n */
+						indlev--; indent(); 
 						str_printf(bf, "}");
 					}
 					break;
@@ -533,6 +569,21 @@ static void ast_spec_prn(astspec tree)
 		case ATTRSPEC:
 			str_printf(bf, "__attribute__(( %s ))", tree->u.txt ? tree->u.txt : "");
 			break;
+		case ASMNAMESPEC:
+			str_printf(bf, "__asm__( %s )", tree->u.txt ? tree->u.txt : "");
+			break;
+		case TYPEOFEXPR:
+			str_printf(bf, "__typeof__(");
+			if (tree->u.expr)
+				ast_expr_prn(tree->u.expr);
+			str_printf(bf, ")");
+			break;
+		case TYPEOFTYPE:
+			str_printf(bf, "__typeof__(");
+			if (tree->u.decl)
+				ast_decl_prn(tree->u.decl);
+			str_printf(bf, ")");
+			break;
 		default:
 			fprintf(stderr, "[ast_spec_prn]: b u g !!\n");
 	}
@@ -548,8 +599,26 @@ static void ast_decl_prn(astdecl tree)
 			break;
 		case DPAREN:
 			str_printf(bf, "(");
-			ast_decl_prn(tree->decl);
-			str_printf(bf, ") ");
+			/* To make sure that (declarator) is printed with the postspecs
+			 * outside the parentheses, we need to repeat its printout with care... 
+			 */
+			if (tree->decl && tree->decl->type == DECLARATOR && tree->decl->postspec)
+			{
+				if (tree->decl->spec)      /* pointer */
+				{
+					ast_spec_prn(tree->decl->spec);
+					str_printf(bf, " ");
+				}
+				ast_decl_prn(tree->decl->decl);
+				str_printf(bf, ") ");;
+				ast_spec_prn(tree->decl->postspec);
+				str_printf(bf, " ");
+			}
+			else 
+			{
+				ast_decl_prn(tree->decl);
+				str_printf(bf, ") ");
+			}
 			break;
 		case DARRAY:
 			if (tree->decl)
@@ -587,6 +656,11 @@ static void ast_decl_prn(astdecl tree)
 				str_printf(bf, " ");
 			}
 			ast_decl_prn(tree->decl);
+			if (tree->postspec)      /* post-declarator specifiers */
+			{
+				ast_spec_prn(tree->postspec);
+				str_printf(bf, " ");
+			}
 			break;
 		case ABSDECLARATOR:
 			if (tree->spec)      /* pointer */
@@ -643,8 +717,8 @@ static void ast_decl_prn(astdecl tree)
 					ast_decl_prn(tree->decl);
 					break;
 				case DECL_fieldlist:
-					ast_decl_prn(tree->u.next);
-					str_printf(bf, "\n"); indent();
+					ast_decl_prn(tree->u.next);    /* Fields produce \n */
+					indent();
 					ast_decl_prn(tree->decl);
 					break;
 				default:
@@ -691,8 +765,38 @@ static void ast_ompxli_prn(ompxli xl)
 }
 
 
+/* Avoid printing data reduction identifiers yet */
+static void modifs_prn(int *mod, bool isfirst, bool islast, void *ignore)
+{
+	if (*mod != OCM_none && (*mod & OCM_reductionid) == 0)
+		str_printf(bf, "%s%c ", IsDirnameModifier(*mod) ? 
+		                          ompdirnames[UnpackModifier(*mod)] :
+		                          clausemods[*mod], islast ? ':' : ',');
+}
+
+
+static void modifs_prn_nocolon(int *mod, bool isfirst, bool islast, void *ignor)
+{
+	if (*mod != OCM_none && (*mod & OCM_reductionid) == 0)
+		str_printf(bf, "%s, ", IsDirnameModifier(*mod) ? 
+		                          ompdirnames[UnpackModifier(*mod)] :
+		                          clausemods[*mod]);
+}
+
+
+static void modifs_prn_nolastcomma(int *mod, bool isf, bool islast, void *ignor)
+{
+	if (*mod != OCM_none && (*mod & OCM_reductionid) == 0)
+		str_printf(bf, "%s%s", IsDirnameModifier(*mod) ? 
+		                          ompdirnames[UnpackModifier(*mod)] :
+		                          clausemods[*mod], islast ? "": ", ");
+}
+
+
 static void ast_ompclause_prn(ompclause t)
 {
+	bool specialmods;
+	
 	if (t->type == OCLIST)
 	{
 		if (t->u.list.next != NULL)
@@ -703,69 +807,99 @@ static void ast_ompclause_prn(ompclause t)
 		assert((t = t->u.list.elem) != NULL);
 	}
 
-	str_printf(bf, "%s", clausenames[t->type]);
+	switch (t->type)
+	{
+		case OCNUMTEAMS:
+		case OCDEPEND:
+		case OCREDUCTION:
+		case OCINREDUCTION:
+		case OCTASKREDUCTION:
+		case OCMAP:
+			specialmods = true;
+			break;
+		default:
+			specialmods = false;
+	}
+	
+	/* Show clause name and possible modifiers */
+	str_printf(bf, "%s", ompclauseinfo[t->type].name);
+	if (t->modifs || ompclauseinfo[t->type].noargs == false)
+		str_printf(bf, "(");
+	if (t->modifs && !(ompclauseinfo[t->type].props & CMSP_POSTMODIFIED))
+	{
+		if (specialmods)
+			intvec_iterate(t->modifs, modifs_prn_nocolon, NULL);
+		else
+			intvec_iterate(t->modifs, modifs_prn, NULL);
+	}
+	
 	switch (t->type)
 	{
 		case OCIF:
-			if (t->modifier != OCM_none)
-				str_printf(bf, "(%s: ", clausemods[t->modifier]);
-			else
-				str_printf(bf, "("); 
-			ast_expr_prn(t->u.expr); str_printf(bf, ")");
-			break;
 		case OCFINAL:
 		case OCNUMTHREADS:
 		case OCDEVICE:
-		case OCNUMTEAMS:
 		case OCTHREADLIMIT:
 		case OCHINT:
 		case OCPRIORITY:
-			str_printf(bf, "("); ast_expr_prn(t->u.expr); str_printf(bf, ")");
+		case OCFILTER:
+		case OCTAG:
+		/* new-clause.sh:ast_print_expr */
+			ast_expr_prn(t->u.expr);
 			break;
+			
+		case OCNUMTEAMS:
+			if (t->u.x2.expr1)
+			{
+				ast_expr_prn(t->u.x2.expr1);
+				str_printf(bf, ": ");
+			}
+			ast_expr_prn(t->u.x2.expr2);
+			break;
+		
+		case OCDISTSCHEDULE:
 		case OCSCHEDULE:
-			str_printf(bf, "(");
-			if (t->modifier != OCM_none)
-				str_printf(bf, "%s:", clausemods[t->modifier]);
-			str_printf(bf, "%s%s", clausesubs[t->subtype], t->u.expr ? ", " : " ");
+			str_printf(bf, "%s%s", clausesubs[t->subtype], t->u.expr ? ", " : "");
 			if (t->u.expr)
 				ast_expr_prn(t->u.expr);
-			str_printf(bf, ")");
 			break;
+			
 		case OCDEFAULT:
+		case OCATOMICDEFAULTMEMORDER:
 		case OCPROCBIND:
-			str_printf(bf, "(%s)", clausesubs[t->subtype]);
+		case OCFAIL:
+		case OCAT:
+		case OCSEVERITY:
+			str_printf(bf, "%s", clausesubs[t->subtype]);
 			break;
+		case OCCOLLAPSE:
+		case OCORDEREDNUM:
+			str_printf(bf, "%d", t->subtype);
+			break;
+			
 		case OCDEPEND:
 			if (t->subtype == OC_sink)
 			{
-				str_printf(bf, "(%s: ", clausesubs[t->subtype]);
+				str_printf(bf, "%s: ", clausesubs[t->subtype]);
 				if (t->u.expr)
 					ast_expr_prn(t->u.expr);
-				str_printf(bf, ")");
 				break;
 			}
 			if (t->subtype == OC_source)
 			{
-				str_printf(bf, "(%s)", clausesubs[t->subtype]);
+				if (t->modifs) str_printf(bf, ": ");
+				str_printf(bf, "%s", clausesubs[t->subtype]);
 				break;
 			}
-
+			/* task dependency; fall through */
 		case OCREDUCTION:
 		case OCMAP:
-			if (t->modifier != OCM_none)
-				str_printf(bf,"(%s,%s: ",clausemods[t->modifier],clausesubs[t->subtype]);
-			else
-				str_printf(bf, "(%s: ", clausesubs[t->subtype]);
+		case OCINREDUCTION:
+		case OCTASKREDUCTION:
+			str_printf(bf, "%s: ", clausesubs[t->subtype]);
 			ast_ompxli_prn(t->u.xlist);
-			str_printf(bf, ")");
 			break;
-		case OCTO:
-		case OCFROM:
-		case OCLINK:
-			str_printf(bf, "(");
-			ast_ompxli_prn(t->u.xlist);
-			str_printf(bf, ")");
-			break;
+			
 		case OCCOPYIN:
 		case OCPRIVATE:
 		case OCCOPYPRIVATE:
@@ -775,25 +909,34 @@ static void ast_ompclause_prn(ompclause t)
 		case OCISDEVPTR:
 		case OCUSEDEVPTR:
 		case OCAUTO:
-			str_printf(bf, "("); ast_decl_prn(t->u.varlist); str_printf(bf, ")");
+			ast_decl_prn(t->u.varlist);
 			break;
-		case OCNOWAIT:
-		case OCORDERED:
-		case OCUNTIED:
-		case OCMERGEABLE:
-		case OCPARALLEL:
-		case OCSECTIONS:
-		case OCFOR:
-		case OCTASKGROUP:
-		case OCDEFAULTMAP:
+		case OCTO:
+		case OCFROM:
+		case OCLINK:
+			ast_ompxli_prn(t->u.xlist);
 			break;
-		case OCCOLLAPSE:
-		case OCORDEREDNUM:
-			str_printf(bf, "(%d)", t->subtype);
+			
+		case OCMESSAGE:
+			str_printf(bf, "%s", t->s->name);
 			break;
-		default:
-			fprintf(stderr, "[ast_ompclause_prn]: b u g !! (%d)\n", t->type);
+		case OCEXT:
+			str_printf(bf, "%s", t->s->name);
+			break;
+			
+		default:   /* Plain clauses, with no args */
+			break;
 	}
+	
+	/* Close by possibly adding post-modifiers */
+	if (t->modifs && (ompclauseinfo[t->type].props & CMSP_POSTMODIFIED))
+	{
+		if (!specialmods)
+			str_printf(bf, " :");
+		intvec_iterate(t->modifs, modifs_prn_nolastcomma, NULL);
+	}
+	if (t->modifs || ompclauseinfo[t->type].noargs == false)
+		str_printf(bf, ")");
 }
 
 
@@ -810,14 +953,6 @@ static void ast_ompdir_prn(ompdir t)
 					ast_ompclause_prn(t->clauses);
 			}
 			break;
-		case DCFLUSH:
-			if (t->u.varlist)
-			{
-				str_printf(bf, "(");
-				ast_decl_prn(t->u.varlist);
-				str_printf(bf, ")");
-			}
-			break;
 		case DCTHREADPRIVATE:
 			if (t->u.varlist)
 			{
@@ -826,6 +961,14 @@ static void ast_ompdir_prn(ompdir t)
 				str_printf(bf, ")");
 			}
 			break;
+		case DCFLUSH:
+			if (t->u.varlist)
+			{
+				str_printf(bf, "(");
+				ast_decl_prn(t->u.varlist);
+				str_printf(bf, ")");
+			}
+			/* fall through */
 		default:
 			if (t->clauses)
 				ast_ompclause_prn(t->clauses);
@@ -840,7 +983,7 @@ static void ast_ompcon_prn(ompcon t)
 	ast_ompdir_prn(t->directive);
 	if (t->body)     /* stand-alones don't have a body */
 		ast_stmt_prn(t->body);
-	if (t->type == DCDECLTARGET && t->body)  /* v4.0 style */
+	if (t->type == DCDECLARETARGET && t->body)  /* v4.0 style */
 		str_printf(bf, "#pragma omp end %s\n", ompdirnames[t->type]);
 }
 
@@ -892,6 +1035,13 @@ void ast_ompcon_print(str s, ompcon tree)
 }
 
 
+void ast_ompclause_print(str s, ompclause tree)
+{
+	if (s == NULL) return;
+	bf = s;
+	ast_ompclause_prn(tree);
+}
+
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
  *                                                               *
  *     OMPi-EXTENSION NODES                                      *
@@ -911,8 +1061,8 @@ void ast_oxclause_prn(oxclause t)
 		}
 		assert((t = t->u.list.elem) != NULL);
 	}
-
-	str_printf(bf, "%s", oxclausenames[t->type]);
+	if (t->type !=OX_OCTAG)
+		str_printf(bf, "%s", oxclausenames[t->type]);
 	switch (t->type)
 	{
 		case OX_OCREDUCE:
@@ -930,6 +1080,7 @@ void ast_oxclause_prn(oxclause t)
 		case OX_OCIF:
 		case OX_OCSTART:
 		case OX_OCSTRIDE:
+		case OX_OCTAG:
 			str_printf(bf, "("); ast_expr_prn(t->u.expr); str_printf(bf, ")");
 			break;
 		case OX_OCLOCAL:
@@ -941,6 +1092,8 @@ void ast_oxclause_prn(oxclause t)
 			           t->u.value == OX_SCOPE_WGLOBAL ? "workers,global" :
 			           "???");
 			break;
+		default:
+			break;
 	}
 }
 
@@ -949,8 +1102,15 @@ static
 void ast_oxdir_prn(oxdir t)
 {
 	str_printf(bf, "#pragma ompix %s ", oxdirnames[t->type]);
-	if (t->clauses)
-		ast_oxclause_prn(t->clauses);
+	if (t->type == OX_DCPROCEXT)
+	{
+		str_printf(bf, "(");
+		ast_decl_prn(t->varlist);
+		str_printf(bf, ")");
+	}
+	else
+		if (t->clauses)
+			ast_oxclause_prn(t->clauses);
 }
 
 

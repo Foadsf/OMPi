@@ -1,0 +1,9 @@
+#!/bin/bash
+
+cat $2 > $4
+while IFS= read -r line; do
+  echo "\"$line\\n\""
+done < $1 >> $4
+cat $3 >> $4
+
+exit 0

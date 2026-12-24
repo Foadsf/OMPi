@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 #include <stdio.h>
@@ -46,6 +46,14 @@ typedef struct {
 	targstats_t stats;      /* The collected statistics */
 } tdstruct_t;
 
+char *mtrnames[CARS_maxmetric] = {
+	"parallel", "max_par_lev", "single", "distribute", "teams",
+	"for", "schedstatic", "scheddynamic", "schedguided", "reduction",
+	"ordered", "atomic", "forordered", "uncritical", "nowait",
+	"criticals", "sections", "tasks", "hasfuncptr", "hasrecursion",
+	"hasextraicvs", "haslocks"
+};
+
 int nowaitneeded = 0;
 int locksneeded = 0;
 static int indlev = 0;    /* Indentation level */
@@ -59,8 +67,6 @@ SET_TYPE_IMPLEMENT(critnames_st)
 static travopts_t *tstrops;   /* Initialized by cars_analyze_declared_funcs */
 targstats_t *analyze_block(aststmt t, targstats_t *ts);
 
-
-
 void indent()
 {
 	int i;
@@ -70,78 +76,71 @@ void indent()
 			putchar(' ');
 }
 
+#define PRINTMETRIC(s, name, num) \
+	str_printf(s, "%s%s%*.s= %d", initspaces, name, numspaces, " ", num)
+#define NEWLINE(s) str_printf(s, "%s", oneline ? "\\n" : "\n")
 
-static void showstats(targstats_t *stats)
+/* Prints all CARS metrics with their values. If oneline==true,
+ * no beautifications are applied.
+ */
+static
+void _print_stats(str s, targstats_t *stats, bool oneline)
 {
-  setelem(critnames_st) e;
-  
-  if (!stats) return;
-  fprintf(stderr, "   parallel      = %d\n", carsmtr(stats,nparallel));
-  fprintf(stderr, "   max_par_lev   = %d\n", carsmtr(stats,max_par_lev));
-  fprintf(stderr, "   single        = %d\n", carsmtr(stats,nsingle));
-  fprintf(stderr, "   for           = %d\n", carsmtr(stats,nfor));
-  fprintf(stderr, "   schedstatic   = %d\n", carsmtr(stats,nschedstatic));
-  fprintf(stderr, "   scheddynamic  = %d\n", carsmtr(stats,nscheddynamic));
-  fprintf(stderr, "   schedguided   = %d\n", carsmtr(stats,nschedguided));
-  fprintf(stderr, "   reduction     = %d\n", carsmtr(stats,nreduction));
-  fprintf(stderr, "   ordered       = %d\n", carsmtr(stats,nordered));
-  fprintf(stderr, "   atomic        = %d\n", carsmtr(stats,natomic));
-  fprintf(stderr, "   forordered    = %d\n", carsmtr(stats,nforordered));
-  fprintf(stderr, "   uncritical    = %d\n", carsmtr(stats,nuncritical));
-  fprintf(stderr, "   nowait        = %d\n", carsmtr(stats,nnowait));
-  fprintf(stderr, "   criticals     : ");
-  if (!stats->critnames)
-    fprintf(stderr, "none");
-  else
-  {
-    fprintf(stderr, "%d, ", set_size(stats->critnames));
-    for (e = stats->critnames->first; e; e = e->next)
-      fprintf(stderr, "%s, ", e->key->name);
-  }
-  fprintf(stderr, "\n");
-  fprintf(stderr, "   sections      = %d\n", carsmtr(stats,nsections));
-  fprintf(stderr, "   tasks         = %d\n", carsmtr(stats,ntask));
-  fprintf(stderr, "   hasfuncptr    = %d\n", carsmtr(stats,hasfuncptr));
-  fprintf(stderr, "   hasrecursion  = %d\n", carsmtr(stats,hasrecursion));
-  fprintf(stderr, "   hasextraicvs  = %d\n", carsmtr(stats,hasextraicvs));
-  fprintf(stderr, "   haslocks      = %d\n", carsmtr(stats,haslocks));
+	setelem(critnames_st) e;
+	int i, len, maxlen = 0, numspaces = 1;
+	char *initspaces = (oneline) ? "" : "   ";
+
+	if (!stats) return;
+
+	/* Find maximum name length, to calculate # spaces before '=' */
+	if (!oneline)
+		for (i = 0; i < CARS_maxmetric; i++)
+		{
+			len = strlen(mtrnames[i]);
+			if (len > maxlen)
+				maxlen = len;
+		}
+
+	/* Print the metrics out */
+	for (i = 0; i < CARS_maxmetric; i++)
+	{
+		if (!oneline)
+			numspaces = (maxlen + 2) - strlen(mtrnames[i]);
+		if (strcmp(mtrnames[i], "criticals") == 0)
+		{
+			if (!stats->critnames)
+				PRINTMETRIC(s, "criticals", 0);
+			else
+			{
+				PRINTMETRIC(s, "criticals", set_size(stats->critnames));
+				str_printf(s, ", ");
+				for (e = stats->critnames->first; e; e = e->next)
+					str_printf(s, "%s, ", e->key->name);
+			}
+		}
+		else
+			PRINTMETRIC(s, mtrnames[i], stats->mtr[i]);
+		NEWLINE(s);
+	}
 }
 
 
 void cars_stringify_stats(str s, targstats_t *stats)
 {
-  setelem(critnames_st) e;
+	_print_stats(s, stats, false);
+}
 
-  if (!stats) return;
-  str_printf(s, "   parallel      = %d\n", carsmtr(stats,nparallel));
-  str_printf(s, "   max_par_lev   = %d\n", carsmtr(stats,max_par_lev));
-  str_printf(s, "   single        = %d\n", carsmtr(stats,nsingle));
-  str_printf(s, "   for           = %d\n", carsmtr(stats,nfor));
-  str_printf(s, "   schedstatic   = %d\n", carsmtr(stats,nschedstatic));
-  str_printf(s, "   scheddynamic  = %d\n", carsmtr(stats,nscheddynamic));
-  str_printf(s, "   schedguided   = %d\n", carsmtr(stats,nschedguided));
-  str_printf(s, "   reduction     = %d\n", carsmtr(stats,nreduction));
-  str_printf(s, "   ordered       = %d\n", carsmtr(stats,nordered));
-  str_printf(s, "   atomic        = %d\n", carsmtr(stats,natomic));
-  str_printf(s, "   forordered    = %d\n", carsmtr(stats,nforordered));
-  str_printf(s, "   uncritical    = %d\n", carsmtr(stats,nuncritical));
-  str_printf(s, "   nowait        = %d\n", carsmtr(stats,nnowait));
-  str_printf(s, "   criticals     = ");
-  if (!stats->critnames)
-    str_printf(s, "0");
-  else
-  {
-    str_printf(s, "%d, ", set_size(stats->critnames));
-    for (e = stats->critnames->first; e; e = e->next)
-      str_printf(s, "%s, ", e->key->name);
-  }
-  str_printf(s, "\n");
-  str_printf(s, "   sections      = %d\n", carsmtr(stats,nsections));
-  str_printf(s, "   tasks         = %d\n", carsmtr(stats,ntask));
-  str_printf(s, "   hasfuncptr    = %d\n", carsmtr(stats,hasfuncptr));
-  str_printf(s, "   hasrecursion  = %d\n", carsmtr(stats,hasrecursion));
-  str_printf(s, "   hasextraicvs  = %d\n", carsmtr(stats,hasextraicvs));
-  str_printf(s, "   haslocks      = %d\n", carsmtr(stats,haslocks));
+void cars_stringify_stats_oneliner(str s, targstats_t *stats)
+{
+	_print_stats(s, stats, true);
+}
+
+static void showstats(targstats_t *stats)
+{
+	str s = Str("");
+	_print_stats(s, stats, false);
+	fprintf(stderr, "%s\n", str_string(s));
+	str_free(s);
 }
 
 
@@ -173,7 +172,8 @@ static void visit_td_function(setelem(tdfuncs_st) e)
 	e->value.finished = 0;
 	targstats_init(&(e->value.stats));
 	analyze_block(e->value.definition->body, &(e->value.stats));
-  showstats(&(e->value.stats));
+	if (showdbginfo)
+		showstats(&(e->value.stats));
 	e->value.finished = 1;
 }
 
@@ -190,13 +190,14 @@ static void funccall_c(astexpr t, void *state, int vistime)
 
 	if (t->left->type != IDENT)
 	{
-		carsmtr(s,hasfuncptr) = 1;  /* impossible function call (expression) */
+		s->mtr[CARS_hasfuncptr] = 1;  /* impossible function call (expression) */
 		return;
 	}
 
 	if ((e = set_get(tdfuncs, t->left->u.sym)) == NULL)  /* Illegal */
 	{
-		warning("illegal function call to '%s'.\n", t->left->u.sym->name);
+		if (showdbginfo)
+			warning("illegal function call to '%s'.\n", t->left->u.sym->name);
 		return;
 	}
 
@@ -204,9 +205,7 @@ static void funccall_c(astexpr t, void *state, int vistime)
 
 	/* Check if we have a lock function */
 	if ((locksneeded == 0) && (strcmp(func_name, "omp_set_lock") == 0))
-	{
-		carsmtr(s,haslocks) = locksneeded = 1;
-	}
+		s->mtr[CARS_haslocks] = locksneeded = 1;
 
 	/* Check if we have task-related ICV functions */
 	if ((!strcmp(func_name, "omp_set_dynamic"))
@@ -217,10 +216,10 @@ static void funccall_c(astexpr t, void *state, int vistime)
 		|| (!strcmp(func_name, "omp_set_schedule"))
 		)
 	{
-		carsmtr(s,hasextraicvs) = 1;
+		s->mtr[CARS_hasextraicvs] = 1;
 	}
 
-  if (!e->value.definition)     /* Only a prototype */
+	if (!e->value.definition)     /* Only a prototype */
 		return;
 
 	if (!e->value.visited)        /* 1st time called */
@@ -229,11 +228,11 @@ static void funccall_c(astexpr t, void *state, int vistime)
 	/* Update our stats */
 	fs = &e->value.stats;
 	if (!e->value.finished || carsmtr(fs,hasrecursion))    /* Recursion */
-		carsmtr(s,hasrecursion) = 1;
+		s->mtr[CARS_hasrecursion] = 1;
 	else
 	{
 		if (carsmtr(s,cur_par_lev) + carsmtr(fs,max_par_lev) > carsmtr(s,max_par_lev))
-			carsmtr(s,max_par_lev) = carsmtr(s,cur_par_lev) + carsmtr(fs,max_par_lev);
+			s->mtr[CARS_max_par_lev] = carsmtr(s,cur_par_lev) + carsmtr(fs,max_par_lev);
 		if (fs->critnames)
 		{
 			if (s->critnames == NULL)
@@ -241,21 +240,21 @@ static void funccall_c(astexpr t, void *state, int vistime)
 			for (cre = fs->critnames->first; cre; cre = cre->next)
 				set_put_unique(s->critnames, cre->key);
 		} 
-    /* Update every other target region metric 
-    except critnames */
-    int i;
-    for (i=0; i<NUM_METRICS-1; i++)
-      s->mtr[i] += fs->mtr[i];
+	/* Update every other target region metric except critnames */
+	int i;
+	for (i = 0; i < NUM_METRICS - 1; i++)
+		s->mtr[i] += fs->mtr[i];
 	}
 
-  /* If we have recursion, we need to just note
-  which metrics are being used by adding 1 */
-  if (carsmtr(fs,hasrecursion))
-  {
-    int i;
-    for (i=0; i<NUM_METRICS-7; i++)
-      s->mtr[i] += (fs->mtr[i] > 0);
-  }
+	/* If we have recursion, we need to just note which metrics are being used 
+	 * by adding 1 
+	 */
+	if (carsmtr(fs, hasrecursion))
+	{
+		int i;
+		for (i = 0; i < NUM_METRICS - 7; i++)
+			s->mtr[i] += (fs->mtr[i] > 0);
+	}
 }
 
 
@@ -275,13 +274,6 @@ static void ompdircrit_c(ompdir t, void *state, int vistime)
 		carsmtr(s,nuncritical)++;
 }
 
-static void oxconall_c(oxcon t, void *ignore, int vistime)
-{
-	if (vistime == PREVISIT)
-		scope_start(stab);
-	if (vistime == POSTVISIT)
-		scope_end(stab);
-}
 
 static void ompclall_c(ompclause t, void *state, int vistime)
 {
@@ -303,27 +295,28 @@ static void ompclall_c(ompclause t, void *state, int vistime)
 
 void analyze_dcfor(ompcon t, void *state)
 {
-  targstats_t *s = (targstats_t *) state;
+	targstats_t *s = (targstats_t *) state;
+	ompclause ordered, sch;
 
-  carsmtr(s,nfor)++;
+	carsmtr(s,nfor)++;
 
-  ompclause ordered = xc_ompcon_get_clause(t, OCORDERED);
-  if (ordered != NULL)
-  {
-    if (carsmtr(s,nordered)==0) carsmtr(s,nordered)++; /* or forordered */
-  }
-  ompclause sch = xc_ompcon_get_clause(t, OCSCHEDULE);
-  if (sch != NULL)
-  {
-    switch ( sch->subtype )
-    {
-      case OC_static:  carsmtr(s,nschedstatic)++; break;
-      case OC_dynamic: carsmtr(s,nscheddynamic)++; break;
-      case OC_guided:  carsmtr(s,nschedguided)++; break;
-      default: 
-        break;
-    }
-  }
+	ordered = xc_ompcon_get_clause(t, OCORDERED);
+	if (ordered != NULL)
+		if (carsmtr(s,nordered)==0) 
+			carsmtr(s,nordered)++; /* or forordered */
+
+	sch = xc_ompcon_get_clause(t, OCSCHEDULE);
+	if (sch != NULL)
+	{
+		switch ( sch->subtype )
+		{
+			case OC_static:  carsmtr(s,nschedstatic)++; break;
+			case OC_dynamic: carsmtr(s,nscheddynamic)++; break;
+			case OC_guided:  carsmtr(s,nschedguided)++; break;
+			default: 
+				break;
+		}
+	}
 }
 
 
@@ -334,24 +327,27 @@ static void ompconall_c(ompcon t, void *state, int vistime)
 	switch (t->type)
 	{
 		case DCPARSECTIONS:
+		case DCDISTPARFOR:
+			if (vistime == PREVISIT)
+				carsmtr(s,ndistribute)++;
 		case DCPARFOR:
 		case DCPARALLEL:
 			if (vistime == PREVISIT)
 			{
-				if (carsmtr(s,cur_par_lev) == 0)
+				if (s->mtr[CARS_cur_par_lev] == 0)
 				{
 					if (t->type == DCPARSECTIONS)
 						carsmtr(s,nsections)++;
-					else if (t->type == DCPARFOR)
-          {
+					else if (t->type == DCPARFOR || t->type == DCDISTPARFOR)
+					{
 						analyze_dcfor(t, s);
-          }
+					}
 
 					carsmtr(s,nparallel)++;         /* count # 1st-level parallel regions */
 				}
 				carsmtr(s,cur_par_lev)++;
 				if (carsmtr(s,max_par_lev) < carsmtr(s,cur_par_lev))
-					carsmtr(s,max_par_lev) = carsmtr(s,cur_par_lev);
+					s->mtr[CARS_max_par_lev] = carsmtr(s,cur_par_lev);
 			}
 			if (vistime == POSTVISIT)
 				carsmtr(s,cur_par_lev)--;
@@ -359,29 +355,39 @@ static void ompconall_c(ompcon t, void *state, int vistime)
 			break;
 		case DCSINGLE:
 			if (vistime == PREVISIT)
-      {
+			{
 				carsmtr(s,nsingle)++;
-        if (xc_ompcon_get_clause(t, OCNOWAIT))
-        	carsmtr(s,nnowait)++;
-      }
-      
+				if (xc_ompcon_get_clause(t, OCNOWAIT))
+					carsmtr(s,nnowait)++;
+			}
 			break;
 		case DCSECTIONS:
 			if (vistime == PREVISIT)
-      {
+			{
 				carsmtr(s,nsections)++;
 				if (xc_ompcon_get_clause(t, OCNOWAIT))
-        	carsmtr(s,nnowait)++;
-      }
+					carsmtr(s,nnowait)++;
+			}
+			break;		
+		case DCTEAMSDIST:
+			if (vistime == PREVISIT)
+				carsmtr(s,ndistribute)++;
+		case DCTEAMS:
+			if (vistime == PREVISIT)
+				carsmtr(s,nteams)++;
+			break;
+		case DCDISTRIBUTE:
+			if (vistime == PREVISIT)
+				carsmtr(s,ndistribute)++;
 			break;
 		case DCFOR:
 			if (vistime == PREVISIT)
-      {
+			{
 				if (xc_ompcon_get_clause(t, OCNOWAIT))
-        	carsmtr(s,nnowait)++;
+					carsmtr(s,nnowait)++;
 
-        analyze_dcfor(t, s);
-      }
+				analyze_dcfor(t, s);
+			}
 			break;
 		case DCTASK:
 			if (vistime == PREVISIT)
@@ -394,6 +400,8 @@ static void ompconall_c(ompcon t, void *state, int vistime)
 		case DCORDERED:
 			if (vistime == PREVISIT)
 				carsmtr(s,nordered)++;
+			break;
+		default:
 			break;
 	}
 }
@@ -478,6 +486,8 @@ static void do_td_funcdef_nodes(aststmt t)
 			do_td_funcdef_nodes(t->u.next);
 			do_td_funcdef_nodes(t->body);
 			break;
+		default:
+			break;
 	}
 }
 
@@ -492,7 +502,7 @@ static void do_target_declare_nodes(aststmt t)
 		do_target_declare_nodes(t->body);
 	}
 	else
-		if (t->type == OMPSTMT && t->u.omp->type == DCDECLTARGET)
+		if (t->type == OMPSTMT && t->u.omp->type == DCDECLARETARGET)
 			do_td_funcdef_nodes(t->u.omp->body);
 }
 
@@ -515,7 +525,7 @@ void cars_analyze_declared_funcs(aststmt wholetree)
 	tstrops->ompclausec.prune_ompclexpr_c = 1; 
 	tstrops->ompdcc.ompconall_c = ompconall_c;
 	tstrops->ompdcc.ompdircrit_c = ompdircrit_c;
-  tstrops->dodecl = 1;
+	tstrops->dodecl = 1;
 	tstrops->when = PREPOSTVISIT;
 
 	/* Now pass through all of them... */
@@ -524,9 +534,7 @@ void cars_analyze_declared_funcs(aststmt wholetree)
 			visit_td_function(e);
 
 	/* Show stats */
-  if (showdbginfo)
+	if (showdbginfo)
 		for (e = tdfuncs->first; e; e = e->next)
-		{
 			fprintf(stderr, "FUNCTION: %s\n", (e->key)? e->key->name : "< no key >");
-		};
 }

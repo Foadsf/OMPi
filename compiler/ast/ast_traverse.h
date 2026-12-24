@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_traverse.h -- generic traversal of the AST using callbacks @ each node */
@@ -27,103 +27,115 @@
 
 #include "ast.h"
 
+#define CALLBACKFUNCTYPEDEF(TYPENAME,ASTNODETYPE) \
+  typedef void (*TYPENAME)(ASTNODETYPE, void *starg, int vistime)
+
+CALLBACKFUNCTYPEDEF(stmtcbf_t,aststmt);
 typedef struct {
-	void (*break_c)(aststmt t, void *starg, int vistime);
-	void (*continue_c)(aststmt t, void *starg, int vistime);
-	void (*return_c)(aststmt t, void *starg, int vistime);
-	void (*goto_c)(aststmt t, void *starg, int vistime);
-	void (*for_c)(aststmt t, void *starg, int vistime);
-	void (*while_c)(aststmt t, void *starg, int vistime);
-	void (*do_c)(aststmt t, void *starg, int vistime);
-	void (*switch_c)(aststmt t, void *starg, int vistime);
-	void (*if_c)(aststmt t, void *starg, int vistime);
-	void (*label_c)(aststmt t, void *starg, int vistime);
-	void (*case_c)(aststmt t, void *starg, int vistime);
-	void (*default_c)(aststmt t, void *starg, int vistime);
-	void (*expression_c)(aststmt t, void *starg, int vistime);
-	void (*compound_c)(aststmt t, void *starg, int vistime);
-	void (*declaration_c)(aststmt t, void *starg, int vistime);
-	void (*funcdef_c)(aststmt t, void *starg, int vistime);
-	void (*stmtlist_c)(aststmt t, void *starg, int vistime);
-	void (*verbatim_c)(aststmt t, void *starg, int vistime);
-	void (*asmstmt_c)(aststmt t, void *starg, int vistime);
+	stmtcbf_t break_c;
+	stmtcbf_t continue_c;
+	stmtcbf_t return_c;
+	stmtcbf_t goto_c;
+	stmtcbf_t for_c;
+	stmtcbf_t while_c;
+	stmtcbf_t do_c;
+	stmtcbf_t switch_c;
+	stmtcbf_t if_c;
+	stmtcbf_t label_c;
+	stmtcbf_t case_c;
+	stmtcbf_t default_c;
+	stmtcbf_t expression_c;
+	stmtcbf_t compound_c;
+	stmtcbf_t declaration_c;
+	stmtcbf_t funcdef_c;
+	stmtcbf_t stmtlist_c;
+	stmtcbf_t verbatim_c;
+	stmtcbf_t asmstmt_c;
 } stmtcbs_t;
 
+CALLBACKFUNCTYPEDEF(exprcbf_t,astexpr);
 typedef struct {
-	void (*ident_c)(astexpr e, void *starg, int vistime);
-	void (*constval_c)(astexpr e, void *starg, int vistime);
-	void (*string_c)(astexpr e, void *starg, int vistime);
-	void (*funccall_c)(astexpr e, void *starg, int vistime);
-	void (*arrayidx_c)(astexpr e, void *starg, int vistime);
-	void (*dotfield_c)(astexpr e, void *starg, int vistime);
-	void (*ptrfield_c)(astexpr e, void *starg, int vistime);
-	void (*bracedinit_c)(astexpr e, void *starg, int vistime);
-	void (*castexpr_c)(astexpr e, void *starg, int vistime);
-	void (*condexpr_c)(astexpr e, void *starg, int vistime);
-	void (*uop_c)(astexpr e, void *starg, int vistime);
-	void (*bop_c)(astexpr e, void *starg, int vistime);
-	void (*preop_c)(astexpr e, void *starg, int vistime);
-	void (*postop_c)(astexpr e, void *starg, int vistime);
-	void (*ass_c)(astexpr e, void *starg, int vistime);
-	void (*designated_c)(astexpr e, void *starg, int vistime);
-	void (*idxdes_c)(astexpr e, void *starg, int vistime);
-	void (*dotdes_c)(astexpr e, void *starg, int vistime);
-	void (*list_c)(astexpr e, void *starg, int vistime);
+	exprcbf_t ident_c;
+	exprcbf_t constval_c;
+	exprcbf_t string_c;
+	exprcbf_t funccall_c;
+	exprcbf_t arrayidx_c;
+	exprcbf_t dotfield_c;
+	exprcbf_t ptrfield_c;
+	exprcbf_t bracedinit_c;
+	exprcbf_t castexpr_c;
+	exprcbf_t condexpr_c;
+	exprcbf_t uop_c;
+	exprcbf_t bop_c;
+	exprcbf_t preop_c;
+	exprcbf_t postop_c;
+	exprcbf_t ass_c;
+	exprcbf_t designated_c;
+	exprcbf_t idxdes_c;
+	exprcbf_t dotdes_c;
+	exprcbf_t list_c;
 } exprcbs_t;
 
+CALLBACKFUNCTYPEDEF(speccbf_t,astspec);
 typedef struct {
-	void (*spec_c)(astspec s, void *starg, int vistime);
-	void (*usertype_c)(astspec s, void *starg, int vistime);
-	void (*specenum_c)(astspec s, void *starg, int vistime);
-	void (*specstruct_c)(astspec s, void *starg, int vistime);
-	void (*specunion_c)(astspec s, void *starg, int vistime);
-	void (*enumerator_c)(astspec s, void *starg, int vistime);
-	void (*speclist_c)(astspec s, void *starg, int vistime);
+	speccbf_t spec_c;
+	speccbf_t usertype_c;
+	speccbf_t specenum_c;
+	speccbf_t specstruct_c;
+	speccbf_t specunion_c;
+	speccbf_t enumerator_c;
+	speccbf_t speclist_c;
 } speccbs_t;
 
+CALLBACKFUNCTYPEDEF(declcbf_t,astdecl);
 typedef struct {
-	void (*dident_c)(astdecl d, void *starg, int vistime);
-	void (*dparen_c)(astdecl d, void *starg, int vistime);
-	void (*darray_c)(astdecl d, void *starg, int vistime);
-	void (*dfunc_c)(astdecl d, void *starg, int vistime);
-	void (*dinit_c)(astdecl d, void *starg, int vistime);
-	void (*declarator_c)(astdecl d, void *starg, int vistime);
-	void (*absdeclarator_c)(astdecl d, void *starg, int vistime);
-	void (*dparam_c)(astdecl d, void *starg, int vistime);
-	void (*dellipsis_c)(astdecl d, void *starg, int vistime);
-	void (*dbit_c)(astdecl d, void *starg, int vistime);
-	void (*dstructfield_c)(astdecl d, void *starg, int vistime);
-	void (*dcasttype_c)(astdecl d, void *starg, int vistime);
-	void (*dlist_c)(astdecl d, void *starg, int vistime);
+	declcbf_t dident_c;
+	declcbf_t dparen_c;
+	declcbf_t darray_c;
+	declcbf_t dfunc_c;
+	declcbf_t dinit_c;
+	declcbf_t declarator_c;
+	declcbf_t absdeclarator_c;
+	declcbf_t dparam_c;
+	declcbf_t dellipsis_c;
+	declcbf_t dbit_c;
+	declcbf_t dstructfield_c;
+	declcbf_t dcasttype_c;
+	declcbf_t dlist_c;
 } declcbs_t;
 
+CALLBACKFUNCTYPEDEF(oclacbf_t,ompclause);
 typedef struct {
-	void (*ompclexpr_c)(ompclause d, void *starg, int vistime);
-	void (*ompclvars_c)(ompclause d, void *starg, int vistime);
-	void (*ompclplain_c)(ompclause d, void *starg, int vistime);
-	void (*ompcllist_c)(ompclause d, void *starg, int vistime);
+	oclacbf_t ompclexpr_c;
+	oclacbf_t ompclvars_c;
+	oclacbf_t ompclplain_c;
+	oclacbf_t ompcllist_c;
 	/* prune_* fields disallow recursing when visiting the corresponding nodes */
 	int  prune_ompclexpr_c;
 	int  prune_ompclvars_c;
 } ompclcbs_t;
 
+CALLBACKFUNCTYPEDEF(odircbf_t,ompdir);
+CALLBACKFUNCTYPEDEF(oconcbf_t,ompcon);
 typedef struct {
-	void (*ompdircrit_c)(ompdir d, void *starg, int vistime);
-	void (*ompdirflush_c)(ompdir d, void *starg, int vistime);
-	void (*ompdirthrpriv_c)(ompdir d, void *starg, int vistime);
-	void (*ompdirrest_c)(ompdir d, void *starg, int vistime);
-	void (*ompconall_c)(ompcon c, void *starg, int vistime);
+	odircbf_t ompdircrit_c;
+	odircbf_t ompdirflush_c;
+	odircbf_t ompdirthrpriv_c;
+	odircbf_t ompdirrest_c;
+	oconcbf_t ompconall_c;
 } ompdccbs_t;
 
+CALLBACKFUNCTYPEDEF(xclacbf_t,oxclause);
+CALLBACKFUNCTYPEDEF(xdircbf_t,oxdir);
+CALLBACKFUNCTYPEDEF(xconcbf_t,oxcon);
 typedef struct {
-	void (*oxclvars_c)(oxclause d, void *starg, int vistime);
-	void (*oxclexpr_c)(oxclause d, void *starg, int vistime);
-	void (*oxclrest_c)(oxclause d, void *starg, int vistime);
-	void (*oxcllist_c)(oxclause d, void *starg, int vistime);
-	void (*oxdirall_c)(oxdir d, void *starg, int vistime);
-	void (*oxconall_c)(oxcon d, void *starg, int vistime);
+	xclacbf_t oxclvars_c;
+	xclacbf_t oxclexpr_c;
+	xclacbf_t oxclrest_c;
+	xclacbf_t oxcllist_c;
+	xdircbf_t oxdirall_c;
+	xconcbf_t oxconall_c;
 } oxcbs_t;
-
 
 
 #define PREVISIT  1  /* Also used for simple visit; this is the default. */
@@ -145,6 +157,10 @@ typedef struct {
 	int        doox;        /* Even if false, construct body is always visited */
 	
 	void      *starg;       /* State (argument) passed to callback functions */
+	int        guided;      /* If true, callback functions are responsible for
+	                           the traversal of their children; in this case
+	                           their argument is the whole option structure,
+	                           not just starg */
 
 	stmtcbs_t  stmtc;
 	exprcbs_t  exprc;
@@ -161,16 +177,16 @@ typedef struct {
  */
 extern void travopts_init_noop(travopts_t *trop);       /* Everything NULL */
 extern void travopts_init_batch(travopts_t *trop, 
-                void (*stmtcb)(aststmt t,        void *starg, int vistime), 
-                void (*exprcb)(astexpr t,        void *starg, int vistime),
-                void (*speccb)(astspec t,        void *starg, int vistime), 
-                void (*declcb)(astdecl t,        void *starg, int vistime),
-                void (*ompclausecb)(ompclause t, void *starg, int vistime), 
-                void (*ompdircb)(ompdir t,       void *starg, int vistime),
-                void (*ompconcb)(ompcon t,       void *starg, int vistime), 
-                void (*oxclausecb)(oxclause t,   void *starg, int vistime),
-                void (*oxdircb)(oxdir t,         void *starg, int vistime), 
-                void (*oxconcb)(oxcon t,         void *starg, int vistime));
+                                stmtcbf_t stmtcb, 
+                                exprcbf_t exprcb,
+                                speccbf_t speccb, 
+                                declcbf_t declcb,
+                                oclacbf_t ompclasecb, 
+                                odircbf_t ompdircb,
+                                oconcbf_t ompconcb, 
+                                xclacbf_t oxclausecb,
+                                xdircbf_t oxdircb, 
+                                xconcbf_t oxconcb);
 
 extern void ast_stmt_traverse(aststmt tree,        travopts_t *trop);
 extern void ast_expr_traverse(astexpr tree,        travopts_t *trop);

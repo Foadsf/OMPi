@@ -17,9 +17,11 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
+ /* Do not generate yyunput() and avoid related warnings */
+%option nounput 
 
 D     [0-9]
 L     [a-zA-Z_]
@@ -45,11 +47,13 @@ IS    (u|U|l|L)*
 static int  on_omp_line = 0,    /* Scanning an OpenMP #pragma line */
             on_ompix_line = 0;  /* Scanning an OMPi-extension #pragma line */
 int         __has_omp = 0,      /* True if we found at least 1 OpenMP #pragma */
+            __has_decltarg = 0,
             __has_ompix = 0,
             __has_affinitysched = 0;
 
 void count(), sharp(), gobbleline(), gobblecomment();
 int  checkomp(int type, int return_if_true), pragma_other();
+int  scan_attribute();
 
 #define IdentOrType() \
   ( symtab_get(stab,Symbol(yytext),TYPENAME) != NULL ? TYPE_NAME : IDENTIFIER )
@@ -92,7 +96,7 @@ static int  start_token = 0;   // For starting with a particular token
    * OMPi-extension tokens
    */
 
-[ \t]*"#"[ \t]*"pragma"[ \t]+"ompix"[ \t]+  {
+[ \t]*"#"[ \t]*"pragma"[ \t]+("ompix"|"ompext")[ \t]+  {
                          count();
                          on_ompix_line = __has_ompix = 1;
                          return (PRAGMA_OMPIX);
@@ -101,20 +105,16 @@ static int  start_token = 0;   // For starting with a particular token
    * OpenMP tokens
    */
 
+  /* 
+   * 08/2022: #declare target / #end declare target became tokens
+   *          so as to not set __has_omp to 1. 
+   */
+
 [ \t]*"#"[ \t]*"pragma"[ \t]+"omp"[ \t]+  {
                          count();
-                         on_omp_line = __has_omp = 1;
+                         on_omp_line = 1;
+                         __has_omp = 1;
                          return (PRAGMA_OMP);
-                       }
-[ \t]*"#"[ \t]*"pragma"[ \t]+"omp"[ \t]+"threadprivate"[ \t]*  {
-                         count();
-                         on_omp_line = __has_omp = 1;
-                         return (PRAGMA_OMP_THREADPRIVATE);
-                       }
-[ \t]*"#"[ \t]*"pragma"[ \t]+"omp"[ \t]+"cancellation"[ \t]+"point"[ \t]*  {
-                         count();
-                         on_omp_line = __has_omp = 1;
-                         return (PRAGMA_OMP_CANCELLATIONPOINT);
                        }
 [ \t]*"#"[ \t]*"pragma" {
                          return ( pragma_other() );
@@ -125,6 +125,7 @@ static int  start_token = 0;   // For starting with a particular token
 [ \t]*"#"              {
                          sharp();
                        }
+"threadprivate"        { return checkomp(0, OMP_THREADPRIVATE); }
 "parallel"             { return checkomp(0, OMP_PARALLEL); }
 "sections"             { return checkomp(0, OMP_SECTIONS); }
 "nowait"               { return checkomp(0, OMP_NOWAIT); }
@@ -200,8 +201,9 @@ static int  start_token = 0;   // For starting with a particular token
 "uniform"              { return checkomp(0, OMP_UNIFORM); }
 "linear"               { return checkomp(0, OMP_LINEAR); }
 "aligned"              { return checkomp(0, OMP_ALIGNED); }
+"target"[ \t]+"data"   { return checkomp(0, OMP_TARGETDATA); }
+"target"[ \t]+"update" { return checkomp(0, OMP_TARGETUPDATE); }
 "target"               { return checkomp(0, OMP_TARGET); }
-"data"                 { return checkomp(0, OMP_DATA); }
 "device"               { return checkomp(0, OMP_DEVICE); }
 "map"                  { return checkomp(0, OMP_MAP); }
 "alloc"                { return checkomp(0, OMP_ALLOC); }
@@ -222,6 +224,9 @@ static int  start_token = 0;   // For starting with a particular token
 "seq_cst"              { return checkomp(0, OMP_SEQ_CST); }
 "cancel"               { return checkomp(0, OMP_CANCEL); }
 "initializer"          { return checkomp(0, OMP_INITIALIZER); }
+"cancellation"[ \t]+"point" { return checkomp(0, OMP_CANCELLATIONPOINT); }
+"end"[ \t]+"declare"[ \t]+"target" { return checkomp(0, OMP_ENDDECLARETARGET); }
+"declare"[ \t]+"target" { return checkomp(0, OMP_DECLARETARGET); }
 
    /* OpenMP 4.5 */
 
@@ -231,8 +236,6 @@ static int  start_token = 0;   // For starting with a particular token
 "release"              { return checkomp(0, OMP_RELEASE); }
 "delete"               { return checkomp(0, OMP_DELETE); }
 "always"               { return checkomp(0, OMP_ALWAYS); }
-"enter"                { return checkomp(0, OMP_ENTER); }
-"exit"                 { return checkomp(0, OMP_EXIT); }
 "is_device_ptr"        { return checkomp(0, OMP_IS_DEVICE_PTR); }
 "use_device_ptr"       { return checkomp(0, OMP_USE_DEVICE_PTR); }
 "priority"             { return checkomp(0, OMP_PRIORITY); }
@@ -243,9 +246,54 @@ static int  start_token = 0;   // For starting with a particular token
 "scalar"               { return checkomp(0, OMP_SCALAR); }
 "monotonic"            { return checkomp(0, OMP_MONOTONIC); }
 "nonmonotonic"         { return checkomp(0, OMP_NONMONOTONIC); }
+"target"[ \t]+"enter"[ \t]+"data" { return checkomp(0, OMP_TARGETENTERDATA); }
+"target"[ \t]+"exit"[ \t]+"data"  { return checkomp(0, OMP_TARGETEXITDATA); }
+"primary"              { return checkomp(0, OMP_PRIMARY); }
+   
+   /* OpenMP 5.0 */
+   
+"in_reduction"         { return checkomp(0, OMP_INREDUCTION); }
+"task_reduction"       { return checkomp(0, OMP_TASKREDUCTION); }
+"inscan"               { return checkomp(0, OMP_INSCAN); }
+"requires"             { return checkomp(0, OMP_REQUIRES); }
+"reverse_offload"      { return checkomp(0, OMP_REVERSE_OFFLOAD); }
+"unified_address"      { return checkomp(0, OMP_UNIFIED_ADDRESS); }
+"unified_shared_memory" { return checkomp(0, OMP_UNIFIED_SHARED_MEMORY); }
+"atomic_default_mem_order" { return checkomp(0, OMP_ATOMIC_DEFAULT_MEM_ORDER); }
+"acq_rel"              { return checkomp(0, OMP_ACQ_REL); }
+"acquire"              { return checkomp(0, OMP_ACQUIRE); }
+"relaxed"              { return checkomp(0, OMP_RELAXED); }
+"dynamic_allocators"   { return checkomp(0, OMP_DYNAMIC_ALLOCATORS); }
 
-   /* OpenMP 4.5 */
-"primary"               { return checkomp(0, OMP_PRIMARY); }
+   /* OpenMP 5.1 */
+   
+"masked"               { return checkomp(0, OMP_MASKED); }
+"filter"               { return checkomp(0, OMP_FILTER); }
+"compare"              { return checkomp(0, OMP_COMPARE); }
+"weak"                 { return checkomp(0, OMP_WEAK); }
+"fail"                 { return checkomp(0, OMP_FAIL); }
+"error"                { return checkomp(0, OMP_ERROR); }
+"at"                   { return checkomp(0, OMP_AT); }
+"compilation"          { return checkomp(0, OMP_COMPILATION); }
+"execution"            { return checkomp(0, OMP_EXECUTION); }
+"severity"             { return checkomp(0, OMP_SEVERITY); }
+"fatal"                { return checkomp(0, OMP_FATAL); }
+"warning"              { return checkomp(0, OMP_WARNING); }
+"message"              { return checkomp(0, OMP_MESSAGE); }
+
+   /* OpenMP 6.0 */
+   
+"cancellation_point"   { return checkomp(0, OMP_CANCELLATIONPOINT); }
+"end"[ \t]+"declare_target" { return checkomp(0, OMP_ENDDECLARETARGET); }
+"declare_target"       { return checkomp(0, OMP_DECLARETARGET); }
+"target_data"          { return checkomp(0, OMP_TARGETDATA); }
+"target_update"        { return checkomp(0, OMP_TARGETUPDATE); }
+"target_enter_data"    { return checkomp(0, OMP_TARGETENTERDATA); }
+"target_exit_data"     { return checkomp(0, OMP_TARGETEXITDATA); }
+
+   /* new-directive.sh:tokens */ 
+   /* new-clause.sh:tokens */
+
 
   /*
    * OMPi-extension tokens
@@ -279,6 +327,8 @@ static int  start_token = 0;   // For starting with a particular token
 "detached"|"DETACHED"|"Detached" {
                          return checkomp(1, OMPIX_DETACHED);
                        }
+"procshared"           { return checkomp(1, OMPIX_PROCEXTERN); }
+"tag"                  { return checkomp(2, OMPIX_TAG); }
 
   /*
    * C tokens
@@ -326,6 +376,7 @@ static int  start_token = 0;   // For starting with a particular token
 "short"                { count(); return(SHORT); }
 "signed"               { count(); return(SIGNED); }
 "sizeof"               { count(); return(SIZEOF); }
+"alignof"|"_Alignof"   { count(); return(ALIGNOF); }
 "static"               {
                          count();
                          if (on_omp_line)
@@ -353,11 +404,15 @@ static int  start_token = 0;   // For starting with a particular token
 "__builtin_va_arg"     { count(); return(__BUILTIN_VA_ARG); }
 "__builtin_offsetof"   { count(); return(__BUILTIN_OFFSETOF); }
 "__builtin_types_compatible_p" { count();return(__BUILTIN_TYPES_COMPATIBLE_P); }
-"__attribute__"        { count(); return(__ATTRIBUTE__); }
+"__attribute__"        { 
+                         if (scan_attribute()) *yylval.name = 0;
+                         return(__ATTRIBUTE__); 
+                       }
 "__volatile__"         { count(); return(VOLATILE); /* Is this OK? */ }
 "__asm__"              { count(); return(__ASM__); }
 "__asm"                { count(); return(__ASM__); }
 "asm"                  { count(); return(__ASM__); }
+"__typeof"|"typeof"|"__typeof__" { count(); return(TYPEOF); }
 
   /*
    * Identifiers, constants and strings
@@ -498,8 +553,7 @@ void sharp()
  */
 int pragma_other()
 {
-	char c, line[SCANNER_STR_SIZES] = {0}, *s, *t;
-	int  lineno = -1;
+	char c, line[SCANNER_STR_SIZES] = {0}, *s;
 
 	sprintf(line, "#pragma");
 	for (s = line+7; (c = input()) != '\n' && c != 0; )   /* Read in the line */
@@ -549,12 +603,12 @@ char gobblespaces()
 
 
 /* Gobble till the end of comment (i.e. ignore C comments)
-* We actually don't need to recognize comments, since we scan a
-* file that has already been preprocessed. However, we need this
-* functionality for testing purposes.
-* The code is a bit dump, i.e. it won't handle nested comments,
-* and it won't check for strings.
-*/
+ * We actually don't need to recognize comments, since we scan a
+ * file that has already been preprocessed. However, we need this
+ * functionality for testing purposes.
+ * The code is a bit dump, i.e. it won't handle nested comments,
+ * and it won't check for strings.
+ */
 void gobblecomment()
 {
 	char c, done = 0;
@@ -589,23 +643,27 @@ void gobblecomment()
 }
 
 
-/* Gobble (but store) till the end of an attribute phrase ((...)).
-* The code is a bit dump, i.e. it won't handle strings with "))" in them.
-*/
-int sc_scan_attribute(char **string)
+/* Get anything inside an attribute phrase, i.e. (( anything )).
+ * We actually do not have an attribute grammar in the parser; we simply treat 
+ * the attribute argument list like a big chunk of text, hence this function.
+ * The code is no bullet-proof, i.e. it may not handle strange stuff with 
+ * "))" in them 100% correctly.
+ */
+int scan_attribute()
 {
-	char c, done = 0, text[SCANNER_STR_SIZES];
-	int  n;
+	char c, text[SCANNER_STR_SIZES];
+	int  n, nparen = 2;
+	bool hadparen = false;
 
 	c = gobblespaces();
 	if (c != '(' || ((c = input()) != '(')) return (-1);
 	thisfile_column++;
-	text[0] = text[1] = '(';
 
-	/* Never put the !done *after* the (c = input()) != 0. Order matters!! */
-	for (n = 2; !done && (c = input()) != 0 && n < SCANNER_STR_SIZES; )
+	for (n = 0; (c = input()) != 0 && n < SCANNER_STR_SIZES; )
 	{
 		text[n++] = c;
+		if (c != ')')
+			hadparen = false;              /* not contiguous parentheses */
 		if (c == '\n')
 		{
 			thisfile_line++;               /* Update counters */
@@ -613,17 +671,19 @@ int sc_scan_attribute(char **string)
 			continue;
 		}
 		thisfile_column++;
+		if (c == '(')
+			nparen++;
 		if (c == ')')
 		{
-			if ((c = input()) == ')')
-				done = 1;
-			text[n++] = c;
-			if (done)
+			nparen--;
+			if (nparen == 0)
 			{
-				text[n++] = 0;
-				*string = strdup(text);
+				if (!hadparen) return -1;    /* something went wrong */
+				text[n-=2] = 0;
+				strcpy(yylval.name, text);
+				break;
 			}
-			thisfile_column++;
+			hadparen = true;
 		}
 	}
 	return ( (c == 0 || n >= SCANNER_STR_SIZES) ? -1 : 0 );
@@ -655,9 +715,9 @@ void count()
 		strcpy(yylval.name, yytext);
 }
 
-/* Returns "return_if_true" if on omp/ompi line else returns IdentOrType
-* type 0 checks for OpenMp line, 1 checks for ompi line, 2 checks both
-*/
+/* Returns "return_if_true" if on omp/ompi line else returns IdentOrType;
+ * type 0 checks for OpenMP line, 1 checks for OMPiX line, 2 checks both
+ */
 int checkomp(int type, int return_if_true) {
 	count();
 	if ((type == 0 && on_omp_line) ||
@@ -691,3 +751,5 @@ int  sc_line()           { return(thisfile_line); }
 int  sc_column()         { return(thisfile_column); }
 void sc_pause_openmp()   { on_omp_line = 0; }
 void sc_start_openmp()   { on_omp_line = 1; }
+void sc_pause_ompix()    { on_ompix_line = 0; }
+void sc_start_ompix()    { on_ompix_line = 1; }

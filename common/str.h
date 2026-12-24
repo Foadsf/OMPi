@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* str.h -- A simple streaming string structure by PPG */
@@ -47,10 +47,11 @@ extern void str_free(str s);
 extern int  str_putc(str s, int c);
 extern int  str_printf(str s, char *fmt, ...);
 extern int  str_insert(str s, int pos, char *t);
-extern char *str_string(str s);        /* Get the actual string */
-extern int  str_tell(str s);           /* Where the "head" currently is */
-extern void str_seek(str s, int pos);  /* Put the "head" into an absolute pos */
-extern void str_truncate(str s);       /* Zero-out the string */
+extern char *str_string(str s);       /* Get the actual string */
+extern int  str_tell(str s);          /* Where the "head" currently is */
+extern void str_seek(str s, int pos); /* Put the "head" into an absolute pos */
+extern void str_truncate(str s);      /* Zero-out the string */
+extern void str_reserve(str s, int size); /* Space for at least #size chars */
 
 /* Two scrathcpad strings for everyday use; use at your own risk! */
 extern str strA();

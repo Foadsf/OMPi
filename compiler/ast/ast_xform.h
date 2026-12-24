@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_xform.h  */
@@ -26,18 +26,43 @@
 #define __AST_XFORM_H__
 
 #include "ast.h"
+#include "set.h"
 #include "stddefs.h"
 #include "symtab.h"
+#include "stack.h"
+
+#define XFORM_CURR_DIRECTIVE stack_peep(ompdirectives)->data
+#define SPLCOMB(x) SPLCOMB_##x
+
+typedef enum splcomb_
+{
+	SPLCOMB(NONE) = 0, SPLCOMB(SPLIT), SPLCOMB(COMBINE),
+	SPLCOMB(BOTH)
+} splcomb_e;
+
+typedef struct ompdiritem_
+{
+	ompdirt_e dirtype;
+	ompdirt_e prevdirtype;
+	char *modulename;
+  	int nparallel;
+  	int iscombpar;
+  	int ismasterworker;
+} *ompdiritem_t;
+
+STACK_TYPE_DEFINE(ompdirs, ompdiritem_t);
+
+extern stack(ompdirs) ompdirectives;
+
+SET_TYPE_DEFINE(fbstmts, char *, aststmt, DEFAULT_HASHTABLESIZE);
+extern set(fbstmts) funcbodycp;
 
 extern void ast_xform(aststmt *tree);
 extern void ast_expr_xform(astexpr *t);
 extern void ast_stmt_xform(aststmt *t);
 extern void ast_decl_xform(astdecl *t);
 extern void ast_spec_xform(astspec *t);
-extern void ast_ompclause_xform(ompclause *t);
-extern void ast_ompdir_xform(ompdir *t);
 extern void ast_ompcon_xform(ompcon *t);
-extern void ast_omp_xform(aststmt *t);
 
 /**
  * Reproduces only the Declarator part of the original declaration; the
@@ -50,25 +75,40 @@ extern void ast_omp_xform(aststmt *t);
 extern astdecl xform_clone_declonly(stentry e);
 
 /* Produces an identical declaration which may optionally have a new var name,
- * an initializer and/or convert the variable into a pointer
+ * an initializer and/or convert the variable into a pointer. 
+ * Any storage class specifiers (and const) are discarded; the second function
+ * also drops type qualifiers.
  */
-extern aststmt xform_clone_declaration(symbol s, astexpr initer,
-                                       bool mkpointer, symbol snew);
+extern aststmt xform_clone_declaration_nosc(symbol s, astexpr initer,
+                                                 bool mkpointer, symbol snew);
+extern aststmt xform_clone_declaration_nosc_notq(symbol s, astexpr initer,
+                                                 bool mkpointer, symbol snew);
 
 /* Reproduces the original declaration of a function */
 extern aststmt xform_clone_funcdecl(symbol funcname);
 
-/* Call a function with no args */
-#define Call0_expr(s) FunctionCall(Identifier(Symbol(s)),NULL)
-#define Call0_stmt(s) Expression(Call0_expr(s))
+/* Call a function by name, with or without args */
+#define Call_expr(s,p) FunctionCall(Identifier(Symbol(s)),p)
+#define Call_stmt(s,p) Expression(Call_expr(s,p))
+#define Call0_expr(s)  Call_expr(s,NULL)
+#define Call0_stmt(s)  Call_stmt(s,NULL)
 
-/* Was a macro before, we turned it into function to incorporate cancel logic */
-extern aststmt BarrierCall();
+/* Reasons for a barrier; only needed to support OMPT */
+typedef enum { OMPBAR_EXPLICIT=0, OMPBAR_IMPLICIT, OMPIBAR_OMPIADDED } ompbar_e;
+extern aststmt BarrierCall(ompbar_e reason);  /* Generate a barrier sync */
 
 /* Holds the scope level of the most recently encountered
  * parallel construct
  */
 extern int closest_parallel_scope;
+
+/* Used for determining the label for the cancel parallel GOTOs
+ */
+extern int cur_parallel_line;
+
+/* Used for determining the label for the cancel taskgroup GOTOs
+ */
+extern int cur_taskgroup_line;
 
 /* Used in ast_declare_varlist_vars for determining if a variable appears in a
  * target data clause in order to set isindevenv to true.
@@ -78,15 +118,40 @@ extern int target_data_scope;
 /* Used in outline.c for setting isindevenv of functions */
 extern int inDeclTarget;
 
+extern bool beforeTarget;
+
+/* The code target we transform for and the current user function */
+extern ompcon *xformingTarget; /* The AST #target we currently transform */
+extern int xformingKernelID;   /* The id of the kernel we currently transform */
+extern symbol xformingFunc;    /* The user function we currently transform */
+extern int xformingFor;        /* The code target we transform for */
+#define xformingForHOST (xformingFor == 0)
+
+extern astexpr optnthr;
+
+/* Keeps track of combined directives 
+ */
+extern bool dist_combined;
+
 /* This one checks whether an openmp construct should include an
  * implicit barrier.
  */
 extern int xform_implicit_barrier_is_needed(ompcon t);
+extern void xform_ompcon_body(ompcon t);
 
-/* This simply prints the directive into a string and encloses it
- * in comments, adding also the source line number.
- * It returns a verbatim node with the comment.
- */
-extern aststmt ompdir_commented(ompdir d);
+extern void xform_unsupported(aststmt *t);
+
+extern void xform_taskyield(aststmt *t);
+extern void xform_masked(aststmt *t);
+extern void xform_master(aststmt *t);
+extern void xform_critical(aststmt *t);
+
+extern void xform_barrier(aststmt *t);
+extern void xform_flush(aststmt *t);
+extern void xform_taskwait(aststmt *t);
+
+extern int  empty_bodied_omp(aststmt *t);
+extern stackelem(ompdirs) find_target_parent();
+extern int  search_nested_construct(ompcon t, ompdirt_e dircontype);
 
 #endif

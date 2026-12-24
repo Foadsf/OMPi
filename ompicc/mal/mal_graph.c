@@ -1,23 +1,23 @@
 /*
-	OMPi OpenMP Compiler
-	== Copyright since 2001, the OMPi Team
-	== Dept. of Computer Science & Engineering, University of Ioannina
-
-	This file is part of OMPi.
-
-	OMPi is free software; you can redistribute it and/or modify
-	it under the terms of the GNU General Public License as published by
-	the Free Software Foundation; either version 2 of the License, or
-	(at your option) any later version.
-
-	OMPi is distributed in the hope that it will be useful,
-	but WITHOUT ANY WARRANTY; without even the implied warranty of
-	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-	GNU General Public License for more details.
-
-	You should have received a copy of the GNU General Public License
-	along with OMPi; if not, write to the Free Software
-	Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  OMPi OpenMP Compiler
+  == Copyright since 2001, the OMPi Team
+  == Dept. of Computer Science & Engineering, University of Ioannina
+  
+  This file is part of OMPi.
+  
+  OMPi is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+  
+  OMPi is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+  
+  You should have received a copy of the GNU General Public License
+  along with OMPi; if not, write to the Free Software
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* MAL_GRAPH.C
@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
+#include "assorted.h"
 #include "mal.h"
 #include "mal_graph.h"
 
@@ -52,7 +53,7 @@ int grow_graph(mal_graph_t *m)
 {
 	/* FIXME: need to check for NULL allocations */
 	if (m->size == 0)
-		m->nodes = malloc(10 * sizeof(mgnode_t));
+		m->nodes = smalloc(10 * sizeof(mgnode_t));
 	else
 		if (m->size % 10 == 0)
 			m->nodes = realloc(m->nodes, (m->size + 10) * sizeof(mgnode_t));
@@ -105,7 +106,6 @@ void mal_graph_free(malgr_t g)
 static 
 int add_pending_node(mal_graph_t *m, char *nodename)
 {
-	mgnode_t newpn;
 	int newid = grow_graph(m);
 
 	/* FIXME: somehow signal an error */
@@ -137,7 +137,7 @@ int node_is_term(mal_graph_t *m, int id)
 void mal_graph_set_node_type(mal_graph_t *m, int id, mg_qtype_e type, char *qompcon)
 {
 	m->nodes[id].qtype = type;
-	strncpy(m->nodes[id].qompcon, qompcon, BUFFER_SIZE);
+	strncpy(m->nodes[id].qompcon, qompcon, BUFFER_SIZE-1);
 }
 
 
@@ -203,7 +203,7 @@ int mal_graph_add_node(mal_graph_t *m, char *name, int isflavor)
 		pending_nodes[pnindex].id = -1;    /* Free pending node */
 	}
 
-	strncpy(m->nodes[nid].name, name, BUFFER_SIZE);
+	strncpy(m->nodes[nid].name, name, BUFFER_SIZE-1);
 	m->nodes[nid].id = nid;
 
 	init_neighbors(m, nid);
@@ -261,7 +261,6 @@ int mal_graph_add_neighbour(mal_graph_t *m, int id, char *nodename,
 		/* Check if we are going to form a cycle 
 		A cycle can only be formed if the adjacent
 		has already been declared. */
-		mgnode_t mnode = mal_graph_get_node(m, nid);
 		int x;
 		
 		for (x=0; x<MAX_MGNEIGHBORS; x++)

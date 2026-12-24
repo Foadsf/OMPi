@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* symtab.h */
@@ -39,8 +39,6 @@ typedef struct symbol_
 /*
  * Symbols
  */
-
-extern void *smalloc(int size); /* malloc() with failure check */
 
 /* Either create a new symbol or return the already stored one.
  * In the former case, the "name" is strdup()'ed
@@ -64,7 +62,6 @@ struct stentry_
 	symbol    key;          /* The symbol */
 	int       ival;         /* Three ints and a ptr to put anything */
 	int       vval;
-	int       mval;           /* FTM, it is only used to hold clause modifiers */
 	void     *pval; 
 
 	astspec   spec;         /* The specifier */
@@ -72,11 +69,18 @@ struct stentry_
 	astdecl   idecl;        /* initdeclarator (includes decl) */
 	aststmt   funcdef;      /* The function definition statement (for FUNCNAME) */
 
+	int       scopelevel;   /* The scope it was declared in */
 	namespace space;        /* 1 table for all spaces */
+
 	bool      isarray;      /* Non-scalar */
 	bool      isthrpriv;    /* True if it is a threadprivate var */
 	int       isindevenv;   /* FALSE if not already in the device environment  */
-	int       scopelevel;   /* The scope it was declared in */
+	int       ismapred;
+	int       redop;        /* Reduction operator */
+	int       isred;
+	int       ismap;
+	ompclause cl;           /* The OpenMP clause it came from */
+
 	stentry   bucketnext;   /* for the bucket */
 	stentry   stacknext;    /* for the scope stack */
 };

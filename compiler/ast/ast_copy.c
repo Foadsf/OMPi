@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_copy.c -- create a copy of an AST */
@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "ast_copy.h"
+#include "assorted.h"
 
 /* The _almost functions do the job; the others simply
  * copy the original location information (line,column,file)
@@ -34,34 +35,35 @@
 astexpr   ast_expr_copy_almost(astexpr tree);
 aststmt   ast_stmt_copy_almost(aststmt stmt);
 astdecl   ast_decl_copy_almost(astdecl tree);
-astspec   ast_spec_copy_almost(astspec tree);
 ompcon    ast_ompcon_copy_almost(ompcon tree);
 ompclause ast_ompclause_copy(ompclause tree);
 ompdir    ast_ompdir_copy(ompdir tree);
 astspec   ast_spec_copy_nosc_asis(astspec tree);
 
 
-astexpr same_expr(astexpr n)
+static astexpr clone_expr(astexpr n)
 { astexpr s = smalloc(sizeof(struct astexpr_)); *s = *n; return (s); }
-astexpr lr_expr(astexpr n)
+static astexpr lr_expr(astexpr n)
 {
 	astexpr s = smalloc(sizeof(struct astexpr_)); *s = *n;
 	s->left = ast_expr_copy(n->left);
 	s->right = ast_expr_copy(n->right);
 	return (s);
 }
-aststmt same_stmt(aststmt n)
+static aststmt clone_stmt(aststmt n)
 { aststmt s = smalloc(sizeof(struct aststmt_)); *s = *n; return (s); }
-astdecl same_decl(astdecl n)
+static astdecl clone_decl(astdecl n)
 { astdecl s = smalloc(sizeof(struct astdecl_)); *s = *n; return (s); }
-astdecl sd_decl(astdecl n)
+static astdecl sd_decl(astdecl n)
 {
 	astdecl s = smalloc(sizeof(struct astdecl_)); *s = *n;
+	if (s->type == DECLARATOR && s->postspec)
+		s->postspec = ast_spec_copy(n->postspec);
 	s->spec = ast_spec_copy(n->spec);
 	s->decl = ast_decl_copy(n->decl);
 	return (s);
 }
-astspec same_spec(astspec n)
+static astspec clone_spec(astspec n)
 { astspec s = smalloc(sizeof(struct astspec_)); *s = *n; return (s); }
 
 
@@ -73,7 +75,7 @@ aststmt ast_stmt_jump_copy(aststmt tree)
 		case SBREAK:
 		case SCONTINUE:
 		case SGOTO:
-			return (same_stmt(tree));
+			return (clone_stmt(tree));
 		case SRETURN:
 			return (Return(ast_expr_copy(tree->u.expr)));
 		default:
@@ -191,11 +193,21 @@ aststmt ast_stmt_copy_almost(aststmt tree)
 											ast_expr_copy(tree->u.assem->clobbers),
 											ast_expr_copy(tree->u.assem->labels)));
 		case OMPSTMT:
-			return (OmpStmt(ast_ompcon_copy(tree->u.omp)));
+		{
+			aststmt t = OmpStmt(ast_ompcon_copy(tree->u.omp));
+			t->u.omp->parent = t;  /* Needed */
+			if (t->u.omp->body) t->u.omp->body->parent = t;
+			return t;
+		}
 		case VERBATIM:
 			return (Verbatim(strdup(tree->u.code)));
 		case OX_STMT:
-			return (OmpixStmt(ast_oxcon_copy(tree->u.ox)));
+		{
+			aststmt t = OmpixStmt(ast_oxcon_copy(tree->u.ox));
+			t->u.omp->parent = t;  /* Needed */
+			if (t->u.omp->body) t->u.omp->body->parent = t;
+			return t;
+		}
 		default:
 			fprintf(stderr, "[ast_stmt_copy]: b u g !!\n");
 			return (NULL);
@@ -210,7 +222,7 @@ astexpr ast_expr_copy_almost(astexpr tree)
 	{
 		case IDENT:
 		case DOTDES:
-			return (same_expr(tree));
+			return (clone_expr(tree));
 		case CONSTVAL:
 			return (Constant(strdup(tree->u.str)));
 		case STRING:
@@ -240,10 +252,13 @@ astexpr ast_expr_copy_almost(astexpr tree)
 			if (tree->opid == UOP_sizeoftype)
 				return (Sizeoftype(ast_decl_copy(tree->u.dtype)));
 			else
-				if (tree->opid == UOP_typetrick)
-					return (TypeTrick(ast_decl_copy(tree->u.dtype)));
+				if (tree->opid == UOP_alignoftype)
+					return (Alignoftype(ast_decl_copy(tree->u.dtype)));
 				else
-					return (lr_expr(tree));
+					if (tree->opid == UOP_typetrick)
+						return (TypeTrick(ast_decl_copy(tree->u.dtype)));
+					else
+						return (lr_expr(tree));
 		default:
 			fprintf(stderr, "[ast_expr_copy]: b u g !!\n");
 			return (NULL);
@@ -251,62 +266,32 @@ astexpr ast_expr_copy_almost(astexpr tree)
 }
 
 
-astspec ast_spec_copy_almost(astspec tree)
+static bool _must_skip(int st, int *skipset)
 {
-	if (tree == NULL) return (NULL);
-	switch (tree->type)
-	{
-		case SPEC:
-		case STCLASSSPEC:
-		case USERTYPE:
-			return (same_spec(tree));
-		case SUE:
-			switch (tree->subtype)
-			{
-				case SPEC_enum:
-					return (Enumdecl(tree->name, 
-					                 ast_spec_copy(tree->body), 
-					                 ast_spec_copy(tree->sueattr)));
-				case SPEC_struct:
-				case SPEC_union:
-					return (SUdecl(tree->subtype,
-					               tree->name, ast_decl_copy(tree->u.decl),
-					               ast_spec_copy(tree->sueattr)));
-				default:
-					fprintf(stderr, "[ast_spec_copy]: SUE b u g !!\n");
-					return (NULL);
-			}
-		case ENUMERATOR:
-			return (Enumerator(tree->name, ast_expr_copy(tree->u.expr)));
-		case SPECLIST:
-			return (Specifierlist(tree->subtype,
-			                      ast_spec_copy(tree->body),
-			                      ast_spec_copy(tree->u.next)));
-		case ATTRSPEC:
-			return (AttrSpec(tree->u.txt ? strdup(tree->u.txt) : NULL));
-		default:
-			fprintf(stderr, "[ast_spec_copy]: b u g !!\n");
-			return (NULL);
-	}
+	int i;
+	if (!skipset) return false;
+	for (i = 0; skipset[i] != -1; i++)
+		if (skipset[i] == st)
+			return true;
+	return false;
 }
 
-
-/* Special version which throws away all storage class specifiers
- * (extern, auto, register, etc) & the const type qualifer.
+/* Copy by filtering out unwnanted specifiers.
+ * If you do not want to filter out anything, pass NULL as the skipset.
+ * Otherwise, skipset must be a (-1)-terminated array of unwanted specifilers.
  */
-astspec ast_spec_copy_nosc_almost(astspec tree)
+static astspec ast_spec_copy_filtered(astspec tree, int *skipset)
 {
+	astspec s;
+	
 	if (tree == NULL) return (NULL);
 	switch (tree->type)
 	{
-		case STCLASSSPEC:         /* Throw it away! */
-			return (NULL);
+		case STCLASSSPEC:
 		case SPEC:
-			//TODO const is needed when having a reference but errors if not
-			if (tree->subtype == SPEC_const)
-				return (NULL);
+			return _must_skip(tree->subtype, skipset) ? NULL : clone_spec(tree);
 		case USERTYPE:
-			return (same_spec(tree));
+			return (clone_spec(tree));
 		case SUE:
 			switch (tree->subtype)
 			{
@@ -324,26 +309,44 @@ astspec ast_spec_copy_nosc_almost(astspec tree)
 					return (NULL);
 			}
 		case ENUMERATOR:
-			return (Enumerator(tree->name, ast_expr_copy(tree->u.expr)));
+			s = Enumerator(tree->name, ast_expr_copy(tree->u.expr));
+			CopyPosInfo(s, tree);
+			return s;
 		case SPECLIST:
 		{
-			astspec body, next;
+			astspec next;
 
-			/* If we used ast_spec_copy_nosc(), then body and next would never
-			 * be NULL!
-			 */
-			body = ast_spec_copy_nosc_asis(tree->body);
-			next = ast_spec_copy_nosc_asis(tree->u.next);
-			if (body != NULL && next != NULL)
-				return (Specifierlist(tree->subtype, body, next));
-			if (body != NULL)
-				return (body);
-			return (next);
+			s = ast_spec_copy_filtered(tree->body, skipset);
+			next = ast_spec_copy_filtered(tree->u.next, skipset);
+			if (s != NULL && next != NULL)
+			{
+				s = Specifierlist(tree->subtype, s, next);
+				CopyPosInfo(s, tree);
+				return s;
+			}
+			if (s != NULL)
+				return (s);
+			else
+				return (next);
 		}
 		case ATTRSPEC:
-			return (AttrSpec(tree->u.txt ? strdup(tree->u.txt) : NULL));
+			s = AttrSpec(tree->u.txt ? strdup(tree->u.txt) : NULL);
+			if (s) CopyPosInfo(s, tree);
+			return s;
+		case ASMNAMESPEC:
+			s = AsmNameSpec(tree->u.txt ? strdup(tree->u.txt) : NULL);
+			if (s) CopyPosInfo(s, tree);
+			return s;
+		case TYPEOFEXPR:
+			s = TypeofExpr(ast_expr_copy(tree->u.expr));
+			if (s) CopyPosInfo(s, tree);
+			return s;
+		case TYPEOFTYPE:
+			s = TypeofType(ast_decl_copy(tree->u.decl));
+			if (s) CopyPosInfo(s, tree);
+			return s;
 		default:
-			fprintf(stderr, "[ast_spec_copy]: b u g !!\n");
+			fprintf(stderr, "[ast_spec_copy_filtered]: b u g (%d)!!\n", tree->type);
 			return (NULL);
 	}
 }
@@ -356,7 +359,7 @@ astdecl ast_decl_copy_almost(astdecl tree)
 	{
 		case DIDENT:
 		case DELLIPSIS:
-			return (same_decl(tree));
+			return (clone_decl(tree));
 		case DPAREN:
 			return (ParenDecl(ast_decl_copy(tree->decl)));
 		case DARRAY:
@@ -427,46 +430,74 @@ ompxli ast_ompxli_copy(ompxli xl)
 
 ompclause ast_ompclause_copy_almost(ompclause t)
 {
+	ompclause new;
+	
 	if (t == NULL) return (NULL);
 	switch (t->type)
 	{
 		case OCIF:
-			return (IfClause(ast_expr_copy(t->u.expr), t->modifier) );
+			new = IfClause(ast_expr_copy(t->u.expr));
+			break;
 		case OCFINAL:
-			return (FinalClause(ast_expr_copy(t->u.expr)));
+			new = FinalClause(ast_expr_copy(t->u.expr));
+			break;
 		case OCNUMTHREADS:
-			return (NumthreadsClause(ast_expr_copy(t->u.expr)));
+			new = NumthreadsClause(ast_expr_copy(t->u.expr));
+			break;
 		case OCNUMTEAMS:
-			return (NumteamsClause(ast_expr_copy(t->u.expr)));
+			new = NumteamsClause(ast_expr_copy(t->u.x2.expr1), 
+			                     ast_expr_copy(t->u.x2.expr2));
+			break;
 		case OCTHREADLIMIT:
-			return (ThreadlimitClause(ast_expr_copy(t->u.expr)));
+			new = ThreadlimitClause(ast_expr_copy(t->u.expr));
+			break;
 		case OCHINT:
-			return (HintClause(ast_expr_copy(t->u.expr)));
+			new = HintClause(ast_expr_copy(t->u.expr));
+			break;
 		case OCPRIORITY:
-			return (PriorityClause(ast_expr_copy(t->u.expr)));
+			new = PriorityClause(ast_expr_copy(t->u.expr));
+			break;
 		case OCDEVICE:
-			return (DeviceClause(ast_expr_copy(t->u.expr)));
+			new = DeviceClause(ast_expr_copy(t->u.expr));
+			break;
+		case OCDISTSCHEDULE:
+			new = DistScheduleClause(t->subtype, ast_expr_copy(t->u.expr));
+			break;
 		case OCSCHEDULE:
-			return (ScheduleClause(t->subtype,t->modifier,ast_expr_copy(t->u.expr)));
+			new = ScheduleClause(t->subtype, ast_expr_copy(t->u.expr));
+			break;
 		case OCDEFAULT:
-			return (DefaultClause(t->subtype));
+			new = DefaultClause(t->subtype);
+			break;
+		case OCATOMICDEFAULTMEMORDER:
+			new = AtomicDefaultMemOrderClause(t->subtype);
+			break;
 		case OCREDUCTION:
-			return (ReductionClause(t->subtype, ast_ompxli_copy(t->u.xlist)));
+			new = ReductionClause(t->subtype, ast_ompxli_copy(t->u.xlist));
+			break;
+		case OCINREDUCTION:
+			new = InReductionClause(t->subtype, ast_ompxli_copy(t->u.xlist));
+			break;
+		case OCTASKREDUCTION:
+			new = TaskReductionClause(t->subtype, ast_ompxli_copy(t->u.xlist));
+			break;
 		case OCDEPEND:
 			if (t->subtype == OC_sink)
 			{
-				ompclause c = DependClause(t->subtype, NULL);
-				c->u.expr = ast_expr_copy(t->u.expr);
-				return (c);
+				new = DependClause(t->subtype, NULL);
+				new->u.expr = ast_expr_copy(t->u.expr);
 			}
 			else
-				return (DependClause(t->subtype, ast_ompxli_copy(t->u.xlist)));
+				new = DependClause(t->subtype, ast_ompxli_copy(t->u.xlist));
+			break;
 		case OCMAP:
-			return (MapClause(t->subtype, t->modifier, ast_ompxli_copy(t->u.xlist)));
+			new = MapClause(t->subtype, ast_ompxli_copy(t->u.xlist));
+			break;
 		case OCTO:
 		case OCFROM:
 		case OCLINK:
-			return (UpdateClause(t->type, ast_ompxli_copy(t->u.xlist)));
+			new = UpdateClause(t->type, ast_ompxli_copy(t->u.xlist));
+			break;
 		case OCNOWAIT:
 		case OCORDERED:
 		case OCUNTIED:
@@ -476,7 +507,24 @@ ompclause ast_ompclause_copy_almost(ompclause t)
 		case OCFOR:
 		case OCTASKGROUP:
 		case OCDEFAULTMAP:
-			return (PlainClause(t->type));
+		case OCREVERSEOFFLOAD:
+		case OCUNIFIEDADDRESS:
+		case OCUNIFIEDSHAREDMEMORY:
+		case OCDYNAMICALLOCATORS:
+		case OCREAD:
+		case OCWRITE:
+		case OCUPDATE:
+		case OCCAPTURE:
+		case OCSEQCST:
+		case OCACQREL:
+		case OCACQUIRE:
+		case OCRELEASE:
+		case OCRELAXED:
+		case OCCOMPARE:
+		case OCWEAK:
+		/* new-clause.sh:ast_copy_plain */
+			new = PlainClause(t->type);
+			break;
 		case OCCOPYIN:
 		case OCPRIVATE:
 		case OCCOPYPRIVATE:
@@ -486,20 +534,52 @@ ompclause ast_ompclause_copy_almost(ompclause t)
 		case OCISDEVPTR:
 		case OCUSEDEVPTR:
 		case OCAUTO:
-			return (VarlistClause(t->type, ast_decl_copy(t->u.varlist)));
+			new = VarlistClause(t->type, ast_decl_copy(t->u.varlist));
+			break;
 		case OCLIST:
-			return (OmpClauseList(ast_ompclause_copy(t->u.list.next),
-			                      ast_ompclause_copy(t->u.list.elem)));
+			new = OmpClauseList(ast_ompclause_copy(t->u.list.next),
+			                      ast_ompclause_copy(t->u.list.elem));
+			break;
 		case OCCOLLAPSE:
-			return (CollapseClause(t->subtype));
+			new = CollapseClause(t->subtype);
+			break;
 		case OCORDEREDNUM:
-			return (OrderedNumClause(t->subtype));
+			new = OrderedNumClause(t->subtype);
+			break;
 		case OCPROCBIND:
-			return (ProcBindClause(t->subtype));
+			new = ProcBindClause(t->subtype);
+			break;
+		case OCFAIL:
+			new = FailClause(t->subtype);
+			break;
+		case OCTAG:
+			new = TagClause(ast_expr_copy(t->u.expr));
+			break;
+		case OCFILTER:
+			new = FilterClause(ast_expr_copy(t->u.expr));
+			break;
+		case OCAT:
+			new = AtClause(t->subtype);
+			break;
+		case OCSEVERITY:
+			new = SeverityClause(t->subtype);
+			break;
+		case OCMESSAGE:
+			new = MessageClause(t->s->name);
+			break;
+		case OCEXT:
+			new = OmpExtClause(t->s);
+			break;
+		/* new-clause.sh:ast_copy_expr */
 		default:
 			fprintf(stderr, "[ast_ompclause_copy_almost]: b u g !!\n");
 			return (NULL);
 	}
+	
+	/* Copy the modifiers, too */
+	if (t->modifs)
+		new->modifs = intvec_copy(t->modifs);
+	return new;
 }
 
 
@@ -510,8 +590,11 @@ ompdir ast_ompdir_copy_almost(ompdir t)
 	{
 		case DCCRITICAL:
 			return (OmpCriticalDirective(t->u.region,ast_ompclause_copy(t->clauses)));
+		case DCTHREADPRIVATE:
+			return (OmpThreadprivateDirective(ast_decl_copy(t->u.varlist)));
 		case DCFLUSH:
-			return (OmpFlushDirective(ast_decl_copy(t->u.varlist)));
+			return (OmpFlushDirective(ast_decl_copy(t->u.varlist), 
+			                          ast_ompclause_copy(t->clauses)));
 		default:
 			return (OmpDirective(t->type, ast_ompclause_copy(t->clauses)));
 	}
@@ -525,11 +608,6 @@ ompcon ast_ompcon_copy_almost(ompcon t)
 	                      ast_ompdir_copy(t->directive),
 	                      ast_stmt_copy(t->body)) );
 }
-
-
-#define CopyPosInfo(to,from) \
-	if (to) { to->l = from->l; to->c = from->c; to->file = from->file; }
-
 
 astexpr ast_expr_copy(astexpr tree)
 {
@@ -549,6 +627,7 @@ asmop ast_asmop_copy(asmop tree)
 aststmt ast_stmt_copy(aststmt tree)
 {
 	aststmt t = ast_stmt_copy_almost(tree);
+	if (t) t->parent = tree->parent;
 	CopyPosInfo(t, tree);
 	return (t);
 }
@@ -564,19 +643,23 @@ astdecl ast_decl_copy(astdecl tree)
 
 astspec ast_spec_copy(astspec tree)
 {
-	astspec t = ast_spec_copy_almost(tree);
-	CopyPosInfo(t, tree);
-	return (t);
+	return ast_spec_copy_filtered(tree, NULL);
 }
 
 
-/* _nosc functions don't copy storage class specs */
+/* Versions that do not copy storage class specifiers (_nosc) and type 
+ * qualifiers (_nosc_notq); well, maybe we also need a version that keeps the 
+ * const qualifier (?). 
+ * The non-"asis" version adds an "int" specifier in case the specifier list 
+ * becomes empty.
+ */
+
+
 astspec ast_spec_copy_nosc_asis(astspec tree)
 {
-	astspec t = ast_spec_copy_nosc_almost(tree);
-	if (t != NULL)
-		CopyPosInfo(t, tree);
-	return (t);
+	static int reject[] = { SPEC_typedef, SPEC_extern, SPEC_static, SPEC_auto, 
+	                        SPEC_register, SPEC_const, -1 }; 
+	return ast_spec_copy_filtered(tree, reject);
 }
 
 
@@ -593,17 +676,40 @@ astspec ast_spec_copy_nosc(astspec tree)
 }
 
 
+astspec ast_spec_copy_nosc_notq_asis(astspec tree)
+{
+	static int reject[] = { SPEC_typedef,  SPEC_extern, SPEC_static, SPEC_auto, 
+	                        SPEC_register, SPEC_const,  SPEC_const,  SPEC_restrict,
+									        SPEC_volatile, SPEC_inline, -1 };
+	return ast_spec_copy_filtered(tree, reject);
+}
+
+
+astspec ast_spec_copy_nosc_notq(astspec tree)
+{
+	astspec t = ast_spec_copy_nosc_notq_asis(tree);
+	if (t == NULL)
+	{
+		t = Declspec(SPEC_int);
+		CopyPosInfo(t, tree);
+	}
+	return (t);
+}
+
+
 ompclause ast_ompclause_copy(ompclause tree)
 {
 	ompclause t = ast_ompclause_copy_almost(tree);
+	if (t) ast_ompclause_parent(tree->parent, t);
 	CopyPosInfo(t, tree);
 	return (t);
 }
 
 
-ompdir  ast_ompdir_copy(ompdir tree)
+ompdir ast_ompdir_copy(ompdir tree)
 {
 	ompdir t = ast_ompdir_copy_almost(tree);
+	if (t) t->parent = tree->parent;
 	CopyPosInfo(t, tree);
 	return (t);
 }
@@ -612,6 +718,7 @@ ompdir  ast_ompdir_copy(ompdir tree)
 ompcon  ast_ompcon_copy(ompcon tree)
 {
 	ompcon t = ast_ompcon_copy_almost(tree);
+	if (t) t->parent = tree->parent;
 	CopyPosInfo(t, tree);
 	return (t);
 }
@@ -659,6 +766,8 @@ oxclause ast_oxclause_copy_almost(oxclause t)
 			return (OmpixStrideClause(t->u.expr));
 		case OX_OCSCOPE:
 			return (OmpixScopeClause(t->u.value));
+		case OX_OCTAG:
+			return (OmpixClause(OX_OCTAG, NULL, t->u.expr));
 	}
 	return (NULL);
 }
@@ -667,6 +776,12 @@ oxclause ast_oxclause_copy_almost(oxclause t)
 oxdir ast_oxdir_copy_almost(oxdir t)
 {
 	if (t == NULL) return (NULL);
+	if (t->type == OX_DCPROCEXT)
+	{
+		oxdir d = OmpixDirective(OX_DCPROCEXT, NULL);
+		d->varlist = ast_decl_copy(t->varlist);
+		return d;
+	}
 	return (OmpixDirective(t->type, ast_oxclause_copy(t->clauses)));
 }
 
@@ -683,6 +798,7 @@ oxcon ast_oxcon_copy_almost(oxcon t)
 oxclause ast_oxclause_copy(oxclause tree)
 {
 	oxclause t = ast_oxclause_copy_almost(tree);
+	if (t) ast_oxclause_parent(tree->parent, t);
 	CopyPosInfo(t, tree);
 	return (t);
 }
@@ -691,6 +807,7 @@ oxclause ast_oxclause_copy(oxclause tree)
 oxdir  ast_oxdir_copy(oxdir tree)
 {
 	oxdir t = ast_oxdir_copy_almost(tree);
+	if (t) t->parent = tree->parent;
 	CopyPosInfo(t, tree);
 	return (t);
 }
@@ -699,6 +816,7 @@ oxdir  ast_oxdir_copy(oxdir tree)
 oxcon  ast_oxcon_copy(oxcon tree)
 {
 	oxcon t = ast_oxcon_copy_almost(tree);
+	if (t) t->parent = tree->parent;
 	CopyPosInfo(t, tree);
 	return (t);
 }

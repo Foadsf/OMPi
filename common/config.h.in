@@ -1,204 +1,301 @@
 /* common/config.h.in.  Generated from configure.ac by autoheader.  */
 
-/* Atomic boolean compare & swap */
-#undef HAVE_ATOMIC_CAS
+#ifndef __CONFIG_H__
+#define __CONFIG_H__
 
-/* Atomic fetch & add */
-#undef HAVE_ATOMIC_FAA
-
-/* Define to 1 if you have the `clock_gettime' function. */
-#undef HAVE_CLOCK_GETTIME
+/**
+ ** HEADERS
+ **/
 
 /* Define to 1 if you have the <dlfcn.h> header file. */
-#undef HAVE_DLFCN_H
-
-/* Define if dlopen exists. */
-#undef HAVE_DLOPEN
-
-/* Define if gettid wrapper call succedded */
-#undef HAVE_GETTID
-
-/* Define if syscall(SYS_gettid) call succedded */
-#undef HAVE_GETTID_SYSCALL
-
-/* Define if hwloc topology loaded successfully */
-#undef HAVE_HWLOC
+#mesondefine HAVE_DLFCN_H
 
 /* Define to 1 if you have the <inttypes.h> header file. */
-#undef HAVE_INTTYPES_H
-
-/* Define to 1 if the system has the type `long long int'. */
-#undef HAVE_LONG_LONG_INT
-
-/* Memory barrier */
-#undef HAVE_MEMBAR
+#mesondefine HAVE_INTTYPES_H
 
 /* Define to 1 if you have the <memory.h> header file. */
-#undef HAVE_MEMORY_H
-
-/* Define if OpenCL exists. */
-#undef HAVE_OPENCL
-
-/* Define to 1 if you have the `posix_memalign' function. */
-#undef HAVE_POSIX_MEMALIGN
-
-/* For pthread affinity */
-#undef HAVE_PTHREAD_AFFINITY
-
-/* Define to 1 if you have the `pthread_setconcurrency' function. */
-#undef HAVE_PTHREAD_SETCONCURRENCY
-
-/* Define to 1 if you have the `realpath' function. */
-#undef HAVE_REALPATH
-
-/* Define to 1 if you have the `sched_yield' function. */
-#undef HAVE_SCHED_YIELD
+#mesondefine HAVE_MEMORY_H
 
 /* Define to 1 if stdbool.h conforms to C99. */
-#undef HAVE_STDBOOL_H
+#mesondefine HAVE_STDBOOL_H
 
 /* Define to 1 if you have the <stdint.h> header file. */
-#undef HAVE_STDINT_H
+#mesondefine HAVE_STDINT_H
 
 /* Define to 1 if you have the <stdlib.h> header file. */
-#undef HAVE_STDLIB_H
+#mesondefine HAVE_STDLIB_H
 
 /* Define to 1 if you have the <strings.h> header file. */
-#undef HAVE_STRINGS_H
+#mesondefine HAVE_STRINGS_H
 
 /* Define to 1 if you have the <string.h> header file. */
-#undef HAVE_STRING_H
-
-/* Define to 1 if you have the `strncasecmp' function. */
-#undef HAVE_STRNCASECMP
+#mesondefine HAVE_STRING_H
 
 /* Define to 1 if you have the <sys/stat.h> header file. */
-#undef HAVE_SYS_STAT_H
+#mesondefine HAVE_SYS_STAT_H
 
 /* Define to 1 if you have the <sys/types.h> header file. */
-#undef HAVE_SYS_TYPES_H
-
-/* Define to 1 if wave struct timespec */
-#undef HAVE_TIMESPEC
-
-/* Define to 1 if the system has the type `uintptr_t'. */
-#undef HAVE_UINTPTR_T
+#mesondefine HAVE_SYS_TYPES_H
 
 /* Define to 1 if you have the <unistd.h> header file. */
-#undef HAVE_UNISTD_H
+#mesondefine HAVE_UNISTD_H
 
-/* Define to 1 if the system has the type `unsigned long long int'. */
-#undef HAVE_UNSIGNED_LONG_LONG_INT
+/**
+ ** TYPES
+ **/
 
 /* Define to 1 if the system has the type `_Bool'. */
-#undef HAVE__BOOL
+#mesondefine HAVE__BOOL
 
-/* Define to the sub-directory where libtool stores uninstalled libraries. */
-#undef LT_OBJDIR
+/* Define to 1 if the system has the type 'long long int'. */
+#mesondefine HAVE_LONG_LONG_INT
 
-/* The installed device modules. */
-#undef MODULES_CONFIG
+/* Define to 1 if the system has the type 'unsigned long long int'. */
+#mesondefine HAVE_UNSIGNED_LONG_LONG_INT
 
-/* not found */
-#undef NO_CLOCK_GETTIME
+/* Define to 1 if the system has the type 'long long int'. */
+#mesondefine HAVE_SIZE_T
 
-/* not found */
-#undef NO_SCHED_YIELD
+/* Define to 1 if the system has the type `uintptr_t'. */
+#mesondefine HAVE_UINTPTR_T
 
-/* Name of package */
-#undef PACKAGE
-
-/* Define to the address where bug reports for this package should be sent. */
-#undef PACKAGE_BUGREPORT
-
-/* Define to the full name of this package. */
-#undef PACKAGE_NAME
-
-/* Define to the full name and version of this package. */
-#undef PACKAGE_STRING
-
-/* Define to the one symbol short name of this package. */
-#undef PACKAGE_TARNAME
-
-/* Define to the home page for this package. */
-#undef PACKAGE_URL
-
-/* Define to the version of this package. */
-#undef PACKAGE_VERSION
-
-/* Define if on a portable build */
-#undef PORTABLE_BUILD
+/* Define to 1 if wave struct timespec */
+#mesondefine HAVE_TIMESPEC
 
 /* The size of `char *', as computed by sizeof. */
-#undef SIZEOF_CHAR_P
+#mesondefine SIZEOF_CHAR_P
 
 /* The size of `int', as computed by sizeof. */
-#undef SIZEOF_INT
+#mesondefine SIZEOF_INT
 
 /* The size of `long', as computed by sizeof. */
-#undef SIZEOF_LONG
+#mesondefine SIZEOF_LONG
 
-/* Define to 1 if you have the ANSI C header files. */
-#undef STDC_HEADERS
+/**
+ ** FUNCTIONS
+ **/
 
-/* For thread local storage */
-#undef TLS_KEYWORD
+/* Define to 1 if you have the `clock_gettime' function. */
+#mesondefine HAVE_CLOCK_GETTIME
 
-/* Version number of package */
-#undef VERSION
+/* Define if dlopen exists. */
+#mesondefine HAVE_DLOPEN
 
-/* Define to 1 if `lex' declares `yytext' as a `char *' by default, not a
-   `char[]'. */
-#undef YYTEXT_POINTER
+/* Define if gettid wrapper call succedded */
+#mesondefine HAVE_GETTID
 
-/* */
-#undef __SYSCOMPILER_cygwin
+/* Define if syscall(SYS_gettid) call succedded */
+#mesondefine HAVE_GETTID_SYSCALL
 
-/* */
-#undef __SYSCOMPILER_gcc
+/* Define to 1 if you have the `posix_memalign' function. */
+#mesondefine HAVE_POSIX_MEMALIGN
 
-/* */
-#undef __SYSCOMPILER_intel
+/* Define to 1 if you have the `strncasecmp' function. */
+#mesondefine HAVE_STRNCASECMP
 
-/* */
-#undef __SYSCOMPILER_mipspro
+/* For pthread affinity */
+#mesondefine HAVE_PTHREAD_AFFINITY
 
-/* */
-#undef __SYSCOMPILER_mpicc
+/* Define to 1 if you have the `pthread_setconcurrency' function. */
+#mesondefine HAVE_PTHREAD_SETCONCURRENCY
 
-/* */
-#undef __SYSCOMPILER_sun
+/* Define to 1 if you have the `realpath' function. */
+#mesondefine HAVE_REALPATH
 
-/* */
-#undef __SYSOS_cygwin
+/* Define to 1 if you have the `readlink' function. */
+#mesondefine HAVE_READLINK
 
-/* */
-#undef __SYSOS_irix
+/* Define to 1 if you have the `sched_yield' function. */
+#mesondefine HAVE_SCHED_YIELD
 
-/* */
-#undef __SYSOS_linux
+/* Atomic boolean compare & swap */
+#mesondefine HAVE_ATOMIC_CAS
 
-/* */
-#undef __SYSOS_solaris
+/* Atomic fetch & add */
+#mesondefine HAVE_ATOMIC_FAA
 
-/* CAS function */
-#undef _cas
+/* Atomic fetch & bitwise and */
+#mesondefine HAVE_ATOMIC_FABAND
 
-/* FAA function */
-#undef _faa
+/* FABAND function */
+#mesondefine _faband
+
+/* Atomic fetch & bitwise or */
+#mesondefine HAVE_ATOMIC_FABOR
+
+/* FABOR function */
+#mesondefine _fabor
+
+/* Atomic fetch & bitwise xor */
+#mesondefine HAVE_ATOMIC_FAXOR
+
+/* FAXOR function */
+#mesondefine _faxor
+
+/* Memory barrier */
+#mesondefine HAVE_MEMBAR
 
 /* Membar function */
-#undef _mb
+#mesondefine _mb
+
+/* New __atomic_XXX built-ins */
+#mesondefine HAVE_NEW_ATOMICS
+
+/**
+ ** LANGUAGE STUFF
+ **/
+
+/* For thread local storage */
+#mesondefine TLS_KEYWORD
 
 /* Define to `__inline__' or `__inline' if that's what the C compiler
    calls it, or to nothing if 'inline' is not supported under any name.  */
 #ifndef __cplusplus
-#undef inline
+#mesondefine inline
 #endif
 
-/* Define to `unsigned int' if <sys/types.h> does not define. */
-#undef size_t
+/**
+ ** SYSTEM STUFF
+ **/
 
-/* Define to the type of an unsigned integer type wide enough to hold a
-   pointer, if such a type exists, and if the system does not define it. */
-#undef uintptr_t
+/* */
+#mesondefine __SYSOS_cygwin
+
+/* */
+#mesondefine __SYSOS_linux
+
+/* */
+#mesondefine __SYSCOMPILER_clang
+
+/* */
+#mesondefine __SYSCOMPILER_cygwin
+
+/* */
+#mesondefine __SYSCOMPILER_gcc
+
+/* */
+#mesondefine __SYSCOMPILER_intel
+
+/* */
+#mesondefine __SYSCOMPILER_mipspro
+
+/* */
+#mesondefine __SYSCOMPILER_mpicc
+
+/* */
+#mesondefine __SYSCOMPILER_sun
+
+/* Define if hwloc topology loaded successfully */
+#mesondefine HAVE_HWLOC
+
+/* X86 Built-in pause function */
+#mesondefine HAVE_IA32_PAUSE
+
+/* Define if CUDA exists. */
+#mesondefine HAVE_CUDA
+
+/* Define if OpenCL exists. */
+#mesondefine HAVE_OPENCL
+
+/* Define if Vulkan exists. */
+#mesondefine HAVE_VULKAN
+
+
+/**
+ ** OMPI FEATURES
+ **/
+
+/*** Standard stuff ***/
+
+/* version of package */
+#mesondefine PKG_VERSION
+
+/* full name of this package. */
+#mesondefine PKG_NAME
+
+/* installation prefix (absolute path) */
+#mesondefine PKG_INSTALL_PREFIX
+
+/* bin installation directory (relative path wrt to prefix) */
+#mesondefine PKG_BINDIR
+
+/* bin installation directory (absolute path) */
+#mesondefine PKG_BINDIR_ABSPATH
+
+/* lib installation directory (relative path wrt to prefix) */
+#mesondefine PKG_LIBDIR
+
+/* lib installation directory (absolute path) */
+#mesondefine PKG_LIBDIR_ABSPATH
+
+/* include installation directory (relative path wrt to prefix) */
+#mesondefine PKG_INCLUDEDIR
+
+/* include installation directory (absolute path) */
+#mesondefine PKG_INCLUDEDIR_ABSPATH
+
+/* compiler name (ompicc) */
+#mesondefine OmpiCcName
+
+/*** User-selected options ***/
+
+/* Define if on a portable build */
+#mesondefine PORTABLE_BUILD
+
+/* Define to enable some OpenMP extensions */
+#mesondefine OMPI_OMP_EXT
+
+/* The installed host runtime libraries. */
+#mesondefine ORTLIBS_CONFIG
+
+/* The installed device modules. */
+#mesondefine MODULES_CONFIG
+
+/* The installed host runtime libraries. */
+#mesondefine ENABLE_VULKANMOD
+
+/* Define to enable some MPI extensions */
+#mesondefine MPI_ENABLED
+
+/*** Device options ***/
+
+/* Enable CUDA JIT compilation. */
+#mesondefine CUDA_JIT_COMPILATION
+
+/* CUDA kernel extension. */
+#mesondefine CUDA_KERNEL_EXTENSION
+
+/* Enable kernel bundling (experimental feature) */
+#mesondefine ENABLE_KERNEL_BUNDLING
+
+/*** Remote offloading options ***/
+
+/* Define to enable remote OpenMP offloading */
+#mesondefine OMPI_REMOTE_OFFLOADING
+
+/* Avoid MPI dynamic process creation in remote offloading */
+#mesondefine ROFF_USE_STATIC_MPI_PROCS
+
+/* Do not use the configuration snapshot to initialize remote offloading in
+   runtime; use the homedir configuration file, instead */
+#mesondefine ROFF_IGNORE_CONFIGURATION_SNAPSHOT
+
+/* Use multiple workers per node */
+#mesondefine ROFF_MULTIPLE_WORKERS
+
+/* Enable multithreaded workers */
+#mesondefine ROFF_WORKER_MULTITHREADING
+
+/* Number of worker processes to use per node */
+#mesondefine ROFF_NUM_NODE_WORKER_PROCS
+
+/* Number of threads to use per worker */
+#mesondefine ROFF_NUM_WORKER_THREADS
+
+/* The installed remote offloading communication libraries. */
+#mesondefine COMMLIBS_CONFIG
+
+/* Define to the sub-directory where libtool stores uninstalled libraries. */
+#mesondefine LT_OBJDIR
+
+#endif

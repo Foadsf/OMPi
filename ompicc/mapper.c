@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* MAPPER.C
@@ -33,6 +33,8 @@
 #include <sys/types.h>
 #include <keyval.h>
 #include <str.h>
+#include "config.h"
+#include "ompicc.h"
 #include "mapper.h"
 #include "mal.h"
 
@@ -99,7 +101,8 @@ void get_kernel_metrics(char *filename, metrics_t mtr)
 
 	if ((fp = fopen(filename, "r")) == NULL)
 		return;
-	fscanf(fp, "$OMPi__CARS:");   /* Get to the metrics section */
+	if (fscanf(fp, "$OMPi__CARS:") == EOF)   /* Get to the metrics section */
+		return;
 	keyval_read(fp, assign_metric, (void *) mtr);
 	fclose(fp);
 }
@@ -208,7 +211,8 @@ mapmod_t mapper_load_module(char *modulename)
 	str_printf(tmpstr, "%s/devices/%s/%s", LibDir, modulename, RULESFILE);
 	if ((rulesfp = fopen(str_string(tmpstr), "r")) == NULL)
 	{
-		fprintf(stderr, "[mapper]: cannot open rules file %s\n",str_string(tmpstr));
+		fprintf(stderr, "[mapper warning]: no rules file for module %s; "
+		                "using defaults.\n", modulename);
 		return NULL;
 	}
 	

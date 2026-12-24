@@ -1,0 +1,134 @@
+/*
+  OMPi OpenMP Compiler
+  == Copyright since 2001 the OMPi Team
+  == Dept. of Computer Science & Engineering, University of Ioannina
+
+  This file is part of OMPi.
+
+  OMPi is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  OMPi is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with OMPi; if not, write to the Free Software
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+*/
+
+/* loopsched.comp
+ * This file contains loop scheduling routines.
+ * It is to be appended to a compute shader as-is, after devpart.comp.
+ */
+
+/* Do not delete the following comment */
+/* <libdevpart.comp> */
+
+void _ort_entering_for(int nowait, int hasordered) 
+{
+}
+
+int _ort_leaving_for(void)
+{
+	if (omp_get_num_threads() == 1)
+		return (0);
+	return omp_get_num_threads();
+}
+
+int dist_div(int numer, int denom, inout int rem)
+{
+	int result;
+
+	result = numer / denom;
+	rem = numer % denom;
+
+	if (numer >= 0 && rem < 0)
+	{
+		++result;
+		rem -= denom;
+	}
+
+	return result;
+}
+
+
+int _vulkan_get_distribute_chunk(int niters, inout int fiter, inout int liter) 
+{
+    int dchunksize, rem;
+	int chunksize, N = int(omp_get_num_teams()), myid = int(omp_get_team_num());
+	
+	if (N == 1)
+	{
+		fiter = 0;
+		liter = niters;
+		return int(fiter != liter);
+	}
+	
+	if (niters <= N)    /* less iterations than threads */
+	{
+		fiter = myid;
+		liter = (myid < niters) ? myid + 1 : myid;
+		return int(fiter != liter);
+	}
+
+	dchunksize = dist_div(niters, N, rem);
+	chunksize = dchunksize;               /* iterations in a chunk */
+	niters = rem;
+	if (niters != 0) chunksize++;         /* first niters threads get this chunksize */
+
+	if (myid < niters || niters == 0)     /* I get a full chunk */
+	{
+		fiter = myid * chunksize;
+		liter = fiter + chunksize;
+	}
+	else                                  /* I get a smaller chunk */
+	{
+		fiter = niters * chunksize + (myid - niters) * (chunksize - 1);
+		liter = fiter + (chunksize - 1);
+	}
+	
+	return int(fiter != liter);
+}
+
+
+int _vulkan_get_static_default_chunk(int niters, inout int fiter, inout int liter) 
+{
+    int dchunksize, rem;
+	int chunksize, N = int(omp_get_num_threads()), myid = int(omp_get_thread_num());
+	
+	if (N == 1)
+	{
+		fiter = 0;
+		liter = niters;
+		return int(fiter != liter);
+	}
+	
+	if (niters <= N)    /* less iterations than threads */
+	{
+		fiter = myid;
+		liter = (myid < niters) ? myid + 1 : myid;
+		return int(fiter != liter);
+	}
+
+	dchunksize = dist_div(niters, N, rem);
+	chunksize = dchunksize;               /* iterations in a chunk */
+	niters = rem;
+	if (niters != 0) chunksize++;         /* first niters threads get this chunksize */
+
+	if (myid < niters || niters == 0)     /* I get a full chunk */
+	{
+		fiter = myid * chunksize;
+		liter = fiter + chunksize;
+	}
+	else                                  /* I get a smaller chunk */
+	{
+		fiter = niters * chunksize + (myid - niters) * (chunksize - 1);
+		liter = fiter + (chunksize - 1);
+	}
+	
+	return int(fiter != liter);
+}

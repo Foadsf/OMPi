@@ -17,23 +17,28 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_task.c -- too big a transformation to be part of ast_xfrom */
 
+#include <string.h>
 #include "ast_xform.h"
 #include "ast_copy.h"
 #include "ast_free.h"
 #include "ast_renlabs.h"
 #include "x_task.h"
 #include "x_clauses.h"
+#include "x_target.h"
 #include "ompi.h"
 #include "outline.h"
+#include "ast_assorted.h"
+#include "sem.h"
+#include "x_arrays.h"
+#include "x_reduction.h"
 
-#define DEPARRAY "_deps"
 
-static vartype_t xt_implicitDefault(setelem(vars) s)
+vartype_t xt_implicitDefault(setelem(vars) s, void *arg)
 {
 	stentry orig = symtab_get(stab, s->key, IDNAME);
 	if ((orig->scopelevel == 0 && closest_parallel_scope < 0) ||
@@ -45,11 +50,9 @@ static vartype_t xt_implicitDefault(setelem(vars) s)
 
 
 /* Produces an array initialized with the dependence addresses */
-static
 aststmt xt_assemble_deps(ompcon t, int *nin, int *nout, int *ninout)
 {
 	static set(xlitems) indeps = NULL, outdeps = NULL, inoutdeps = NULL;
-	set(xlitems)        big;
 	setelem(xlitems)    e;
 	astexpr             inits = NULL;
 
@@ -126,7 +129,6 @@ aststmt xt_assemble_deps(ompcon t, int *nin, int *nout, int *ninout)
  * 
  * @return The final statment for the replacemnt code.
  */
-static
 aststmt gencode_noopt(astexpr ifexpr, astexpr finalexpr, bool mergeable,
                       bool hasdeps, aststmt body, outcome_t *op)
 {
@@ -149,7 +151,6 @@ aststmt gencode_noopt(astexpr ifexpr, astexpr finalexpr, bool mergeable,
  * 
  * @return The final statment for the replacemnt code.
  */
-static
 aststmt gencode_fast(astexpr ifexpr, astexpr finalexpr, bool mergeable,
                       bool hasdeps, aststmt body, outcome_t *op)
 {
@@ -163,26 +164,23 @@ aststmt gencode_fast(astexpr ifexpr, astexpr finalexpr, bool mergeable,
 	 *   {
 	 *     <possible local declarations / initializations>
 	 *     if (needed)
-	 *       ort_task_immediate_start(...)
+	 *       _ort_task_immediate_start(...)
 	 *     <original code (body)>
 	 *     if (needed)
-	 *       ort_task_immediate_end(...)
+	 *       _ort_task_immediate_end(...)
 	 *   }
 	 */
 	if (!mergeable)
 		fast = Block3(
-		         Expression(    /* _itn = ort_task_immediate_start(<finalexpr>); */
+		         Expression(    /* _itn = _ort_task_immediate_start(<finalexpr>); */
 		           Assignment(IdentName("_itn"), ASS_eq,
-		                      FunctionCall(
-		                        IdentName("ort_task_immediate_start"),
-		                        finalexpr ? finalexpr : numConstant(0)
+		                      Call_expr(
+		                        "_ort_task_immediate_start",
+		                        finalexpr ? finalexpr : ZeroExpr()
 		                      ))
 		         ),
-		         body,
-		         Expression(  /* ort_task_immediate_end(_itn); */
-		           FunctionCall(IdentName("ort_task_immediate_end"),
-		                        IdentName("_itn"))
-		         )
+		         body,         /* _ort_task_immediate_end(_itn); */
+		         Call_stmt("_ort_task_immediate_end", IdentName("_itn"))
 		       );
 	else /* mergeable */
 		if (hasdeps && !ifexpr)
@@ -191,11 +189,11 @@ aststmt gencode_fast(astexpr ifexpr, astexpr finalexpr, bool mergeable,
 			fast = Block3(
 			         If(
 			           UnaryOperator(UOP_lnot, ast_expr_copy(infinalexpr)),
-			           Expression( /* _itn = ort_task_immediate_start(<finalexpr>); */
+			           Expression( /* _itn = _ort_task_immediate_start(<finalexpr>); */
 			             Assignment(IdentName("_itn"), ASS_eq,
-			                        FunctionCall(
-			                          IdentName("ort_task_immediate_start"),
-			                          finalexpr ? finalexpr : numConstant(0)
+			                        Call_expr(
+		                            "_ort_task_immediate_start",
+			                          finalexpr ? finalexpr : ZeroExpr()
 			                        ))
 			           ),
 			           NULL
@@ -203,10 +201,7 @@ aststmt gencode_fast(astexpr ifexpr, astexpr finalexpr, bool mergeable,
 			         body,
 			         If(
 			           UnaryOperator(UOP_lnot, ast_expr_copy(infinalexpr)),
-			           Expression( /* ort_task_immediate_end(_itn); */
-			             FunctionCall(IdentName("ort_task_immediate_end"),
-			                          IdentName("_itn"))
-			           ),
+			           Call_stmt("_ort_task_immediate_end", IdentName("_itn")),
 			           NULL
 			         )
 			       );
@@ -219,7 +214,7 @@ aststmt gencode_fast(astexpr ifexpr, astexpr finalexpr, bool mergeable,
 	if (ifexpr && hasdeps)
 		fast = BlockList(
 		         If(UnaryOperator(UOP_lnot, ast_expr_copy(infinalexpr)),
-		            FuncCallStmt(IdentName("ort_taskwait"), numConstant(0)),
+		            FuncCallStmt("_ort_taskwait", ZeroExpr()),
 		            NULL),
 		         fast
 		       );
@@ -261,7 +256,7 @@ aststmt gencode_fast(astexpr ifexpr, astexpr finalexpr, bool mergeable,
 		fastifcond = BinaryOperator(
 		               BOP_lor,
 		               fastifcond,
-		               Call0_expr("ort_task_throttling")
+		               Call0_expr("_ort_task_throttling")
 		             );
 	res = If(fastifcond, fast, op->replacement);
 
@@ -324,9 +319,9 @@ aststmt gencode_ufast(astexpr ifexpr, astexpr finalexpr, bool mergeable,
 	 * Here is the "fast" path:
 	 *   {
 	 *     <possible local declarations / initializations>
-	 *     ort_task_immediate_start(...)
+	 *     _ort_task_immediate_start(...)
 	 *     <original code (body)>
-	 *     ort_task_immediate_end(...)
+	 *     _ort_task_immediate_end(...)
 	 *   }
 	 * 
 	 * Here is the "ultra fast" path (no declarations at all):
@@ -338,26 +333,20 @@ aststmt gencode_ufast(astexpr ifexpr, astexpr finalexpr, bool mergeable,
 	ast_stmt_renlabs(ufast);       /* Rename labels */
 	
 	fast = Block3(
-	         Expression( /* _itn = ort_task_immediate_start(<finalexpr>); */
+	         Expression( /* _itn = _ort_task_immediate_start(<finalexpr>); */
 		         Assignment(
 		           IdentName("_itn"), 
 		           ASS_eq,
-		           FunctionCall(IdentName("ort_task_immediate_start"),
-		                        finalexpr ? finalexpr : numConstant(0))
+		           Call_expr("_ort_task_immediate_start",
+		                     finalexpr ? finalexpr : ZeroExpr())
 		         )
 		       ),
-		       body,
-		       Expression( /* _itn = ort_task_immediate_end(<_itn>); */
-		         FunctionCall(IdentName("ort_task_immediate_end"),
-		                      IdentName("_itn"))
-		       )
+		       body,                 /* _itn = _ort_task_immediate_end(<_itn>); */
+		       Call_stmt("_ort_task_immediate_end", IdentName("_itn"))
 		     );
 	/* Add a taskwait() if needed */
 	if (hasdeps && ifexpr)
-		fast = BlockList(
-		         FuncCallStmt(IdentName("ort_taskwait"), numConstant(0)),
-		         fast
-		       );
+		fast = BlockList(Call_stmt("_ort_taskwait", ZeroExpr()), fast);
 
 	/* Insert local declarations in the top of the fast path */
 	vardecls = out_inline_firstprivate(op->usedvars[DCT_BYVALUE], &varinits);
@@ -388,12 +377,12 @@ aststmt gencode_ufast(astexpr ifexpr, astexpr finalexpr, bool mergeable,
 	if (hasdeps)
 		fastifcond = UnaryOperator(UOP_lnot, Parenthesis(ifexpr));
 	else if (!ifexpr)
-		fastifcond = Call0_expr("ort_task_throttling");
+		fastifcond = Call0_expr("_ort_task_throttling");
 	else
 		fastifcond = BinaryOperator(
 		               BOP_lor,
 		               UnaryOperator(UOP_lnot, Parenthesis(ifexpr)),
-		               Call0_expr("ort_task_throttling")
+		               Call0_expr("_ort_task_throttling")
 		             );
 	
 	return
@@ -407,7 +396,18 @@ aststmt gencode_ufast(astexpr ifexpr, astexpr finalexpr, bool mergeable,
 }
 
 
-void xform_task(aststmt *t, taskopt_e opt)
+/* Produces an expression that calls the outlined function */
+static astexpr xt_callsite_xtraargs;
+astexpr xt_callsite_expr(symbol func, astexpr funcargs)
+{
+	/* Add the extra parameters */
+	funcargs = funcargs ? CommaList(funcargs, xt_callsite_xtraargs) : 
+	                      xt_callsite_xtraargs;
+	return Call_expr("_ort_new_task", CommaList(Identifier(func), funcargs));
+}
+
+static
+void _omp_task(aststmt *t, taskopt_e opt)
 {
 	static int tasknum = 0;
 
@@ -420,21 +420,28 @@ void xform_task(aststmt *t, taskopt_e opt)
 	outcome_t op;
 	char      clabel[22];
 
-	static outpars_t oo =
+	static outline_opts_t oo =
 	{
-		true,                   // structbased
-		"",                     //+functionName
-		"ort_new_task",         // functionCall;
-		NULL,                   //+extraParameters
-		BYVAL_bycopy,           // byvalue_type (by copy)
-		false,                  // global_byref_in_struct
-		"__taskenv__",          // structName;
-		"_tenv",                // structVariable;
-		NULL,                   //+structInitializer;
-		xt_implicitDefault,     // implicitDefault function;
-		NULL,                   // deviceexpr
-		false,                  // addComment
-		NULL                    // thestmt
+		/* structbased             */  true,              
+		/* functionName            */  "",                
+		/* functionCall  (func)    */  xt_callsite_expr,  
+		/* byvalue_type            */  BYVAL_bycopy,      
+		/* byref_type              */  BYREF_pointer,     
+		/* byref_copyptr (2 funcs) */  NULL, NULL,        
+		/* global_byref_in_struct  */  false,             
+		/* structName              */  "__taskenv__",     
+		/* structVariable          */  "_tenv",           
+		/* structInitializer       */  NULL,              
+		/* implicitDefault (func)  */  xt_implicitDefault,
+		/* implicitDefault (args)  */  NULL,
+		/* deviceexpr              */  NULL,              
+		/* addComment              */  false,             
+		/* thestmt                 */  NULL,
+		/* userType                */  NULL,
+		/* usePointers             */  true,
+		/* makeReplCode            */  true,  
+		/* makeWrapper             */  false,
+		/* wrapperType             */  WRAPPER_none
 	};
 
 	v = ompdir_commented((*t)->u.omp->directive); /* Put directive in comments */
@@ -449,8 +456,8 @@ void xform_task(aststmt *t, taskopt_e opt)
 	 * present)
 	 */
 	if ((*t)->u.omp->body->type == COMPOUND)
-		ast_stmt_append((*t)->u.omp->body->body,
-		                 Labeled(Symbol(clabel), Expression(NULL)));
+		ast_stmt_in_place_append((*t)->u.omp->body->body,
+		                         Labeled(Symbol(clabel), Expression(NULL)));
 	else
 		(*t)->u.omp->body = Compound(
 		                      BlockList(
@@ -465,11 +472,11 @@ void xform_task(aststmt *t, taskopt_e opt)
 	 *     - Check for untied, mergeable, if and final clauses and keep a copy
 	 *     - Prepare a dependence array, if corresponding clauses are present
 	 */
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCIF)) != NULL)
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCIF)) != NULL)
 		ifexpr = ast_expr_copy(c->u.expr);
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCFINAL)) != NULL)
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCFINAL)) != NULL)
 		finalexpr = ast_expr_copy(c->u.expr);
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCPRIORITY)) != NULL)
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCPRIORITY)) != NULL)
 		prioexpr = ast_expr_copy(c->u.expr);
 	untied = (xc_ompcon_get_clause((*t)->u.omp, OCUNTIED) != NULL);
 	mergeable = (xc_ompcon_get_clause((*t)->u.omp, OCMERGEABLE) != NULL);
@@ -478,15 +485,15 @@ void xform_task(aststmt *t, taskopt_e opt)
 	/* (2) Outline
 	 */
 	sprintf(oo.functionName, "_taskFunc%d_", tasknum++);
-	/* (struct structType *) ort_taskenv_alloc(sizeof(struct), functionName); */
+	/* (struct structType *) _ort_taskenv_alloc(sizeof(struct), functionName); */
 	oo.structInitializer =
 	  CastedExpr(
 	    Casttypename(
 	      SUdecl(SPEC_struct, Symbol(oo.structType), NULL, NULL),
 	      AbstractDeclarator(Pointer(), NULL)
 	    ),
-	    FunctionCall(
-	      IdentName("ort_taskenv_alloc"),
+	    Call_expr(
+	      "_ort_taskenv_alloc",
 	      CommaList(
 	        Sizeoftype(Casttypename(
 	                     SUdecl(SPEC_struct, Symbol(oo.structType), NULL, NULL),
@@ -496,13 +503,22 @@ void xform_task(aststmt *t, taskopt_e opt)
 	      )
 	    )
 	  );
-	oo.extraParameters = 
+	xt_callsite_xtraargs = 
 		Comma8(
-			ifexpr ? ast_expr_copy(ifexpr) : numConstant(0),       /* if expression */
-			finalexpr ? ast_expr_copy(finalexpr) : numConstant(0),/* finalxpression */
+			ifexpr ? ast_expr_copy(ifexpr) : ZeroExpr(),           /* if expression */
+			finalexpr ? ast_expr_copy(finalexpr) : ZeroExpr(),    /* finalxpression */
 			numConstant(untied ? 1 : 0),                       /* tied(0)/untied(1) */
-			prioexpr ? ast_expr_copy(prioexpr) : numConstant(0),   /* priority expr */
-			deparray ? Identifier(Symbol(DEPARRAY)) : NullExpr(),/* dependece array */
+			prioexpr ? ast_expr_copy(prioexpr) : ZeroExpr(),       /* priority expr */
+			deparray ? Identifier(Symbol(DEPARRAY)) 
+			         : CastedExpr(
+			             Casttypename(
+			               Declspec(SPEC_void), 
+			               AbstractDeclarator(
+			                 Speclist_right(
+			                   Declspec(SPEC_star), Declspec(SPEC_star)), NULL)
+			             ), 
+			             ZeroExpr()
+			           ),/* dependence array */
 			numConstant(noutdeps),                                      /* #outdeps */
 			numConstant(nindeps),                                        /* #indeps */
 			numConstant(ninoutdeps)                                   /* #inoutdeps */
@@ -514,13 +530,13 @@ void xform_task(aststmt *t, taskopt_e opt)
 	if (deparray)        /* Add dependence array after the struct declaration */
 	{
 		if (op.repl_struct)
-			ast_stmt_append(op.repl_struct, deparray);
+			ast_stmt_in_place_append(op.repl_struct, deparray);
 		else 
 			/* Ideal:  ast_compound_insert_statement(op.replacement, deparray);
 			 * Fact:   op.replacement is not always a compound.
 			 * Result:
 			 */
-			ast_stmt_prepend(op.repl_funcall, deparray);
+			ast_stmt_in_place_prepend(op.repl_funcall, deparray);
 	}
 	
 	parent = op.replacement->parent;
@@ -543,17 +559,93 @@ void xform_task(aststmt *t, taskopt_e opt)
 			break;
 	}
 	*t = BlockList(v, *t);         /* Add comment */
-	ast_stmt_parent(parent, *t);
+	(*t)->parent = parent;
 
-	//If we used a struct for byref/byvalue variables call ort_taskenv_free
+	//If we used a struct for byref/byvalue variables call _ort_taskenv_free
 	if (op.func_struct)
-		ast_stmt_prepend(op.func_return,
-		                  FuncCallStmt(
-		                    IdentName("ort_taskenv_free"),
-		                    CommaList(
-		                      IdentName(oo.structName),
-		                      IdentName(oo.functionName)
-		                    )
-		                  )
-		                 );
+		ast_stmt_in_place_prepend(op.func_return,
+		                          FuncCallStmt(
+		                            "_ort_taskenv_free",
+		                            CommaList(
+		                              IdentName(oo.structName),
+		                              IdentName(oo.functionName)
+		                            )
+		                          )
+		                         );
+
+	/* Let the runtime know about this function */
+	if (processmode)
+		bld_autoinits_add(
+				Expression(
+						FunctionCall(
+								IdentName("_ort_register_taskfunc"),
+								String(strdup(oo.functionName)) /* FIXME memory leak! */
+								)));
+}
+
+
+void xform_task(aststmt *t)
+{
+	xform_ompcon_body((*t)->u.omp);
+	_omp_task(t, taskoptLevel);	
+}
+
+
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
+ *                                                               *
+ *  TASKGROUP                                                    *
+ *                                                               *
+ * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+
+
+void xform_taskgroup(aststmt *t)
+{
+	aststmt s, parent, v;
+	bool    stlist;   /* See comment in ast_xform.c */
+	char    clabel[23];
+	symtab  rvars;
+
+	if (empty_bodied_omp(t))
+		return;
+
+	int save_tgl = cur_taskgroup_line;
+				
+	cur_taskgroup_line = (*t)->l;    /* save */
+	xform_ompcon_body((*t)->u.omp);
+
+	s = (*t)->u.omp->body;
+	parent = (*t)->parent;
+
+	snprintf(clabel, 23, "CANCEL_taskgroup_%d", cur_taskgroup_line);
+	
+	v = ompdir_commented((*t)->u.omp->directive); /* Put directive in comments */
+	stlist = ((*t)->parent->type == STATEMENTLIST ||
+						(*t)->parent->type == COMPOUND);
+
+	/* Collect all task reduction vars and register them */
+	rvars = xc_validate_store_dataclause_vars((*t)->u.omp->directive);
+	if (rvars->top)
+		s = Block5(
+		      tred_start_taskscope(rvars),
+		      Call0_stmt("_ort_entering_taskgroup"),
+		      s,                   /* label used for cancel */
+		      Labeled(Symbol(clabel), Call0_stmt("_ort_leaving_taskgroup")),
+		      Call0_stmt("_ort_taskscope_end")
+		    );
+	else
+		s = Block3(
+		      Call0_stmt("_ort_entering_taskgroup"),
+		      s,                   /* label used for cancel */
+		      Labeled(Symbol(clabel), Call0_stmt("_ort_leaving_taskgroup"))
+		    );
+
+	(*t)->u.omp->body = NULL;    /* Make it NULL so as to free it easily */
+	ast_free(*t);                /* Get rid of the OmpStmt */
+
+	*t = Block3(v, s, linepragma(s->l + 1 - (!stlist), s->file));
+	if (!stlist)
+		*t = Compound(*t);
+	(*t)->parent = parent;
+
+	cur_taskgroup_line = save_tgl;   /* restore */
 }

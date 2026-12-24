@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_clauses.c -- everything related to openmp clauses & their generated code */
@@ -30,12 +30,20 @@
 #include "ast_vars.h"
 #include "ast_xform.h"
 #include "ast_copy.h"
-#include "ast_types.h"
+#include "ast_assorted.h"
+#include "ast_csource.h"
+#include "ast_print.h"
+#include "ast_show.h"
+#include "ast.h"
 #include "x_clauses.h"
-#include "x_arith.h"
+#include "x_clauserules.h"
+#include "ast_arith.h"
 #include "x_arrays.h"
 #include "x_reduction.h"
+#include "x_target.h"
+#include "x_parallel.h"
 #include "ompi.h"
+#include "codetargs.h"
 #include "builder.h"
 
 
@@ -53,8 +61,7 @@
  */
 astexpr xc_xlitem_baseelement(ompxli t)
 {
-	astexpr   e = Identifier(t->id);
-	omparrdim d;
+	astexpr e = Identifier(t->id);
 	
 	assert(t != NULL);
 	if (t->xlitype == OXLI_ARRSEC)
@@ -82,7 +89,7 @@ astexpr xc_xlitem_length(ompxli arrsec)
 		if (e->isarray)
 			return ( arr_num_elems(e->decl, 0) );
 		else
-			return ( numConstant(1) );
+			return ( OneExpr() );
 	}
 }
 
@@ -97,16 +104,16 @@ astexpr xc_xlitem_length(ompxli arrsec)
 void xc_xlitem_copy_info(ompxli xl,
                          astexpr *itemaddr, astexpr *nbytes, astexpr *addrlb)
 {
-	itemaddr && ( *itemaddr = UOAddress(Identifier(xl->id)) );
+	if (itemaddr) *itemaddr = UOAddress(Identifier(xl->id));
 	if (xl->xlitype == OXLI_IDENT)
 	{
-		nbytes && ( *nbytes = Sizeof(Identifier(xl->id)) );
-		addrlb && ( *addrlb = ast_expr_copy(*itemaddr) );
+		if (nbytes) *nbytes = Sizeof(Identifier(xl->id));
+		if (addrlb) *addrlb = ast_expr_copy(*itemaddr);
 	}
 	else    /* Array section */
 	{
-		nbytes && ( *nbytes = arr_section_size(xl) );
-		addrlb && ( *addrlb = arr_section_baseaddress(xl) );
+		if (nbytes) *nbytes = arr_section_size(xl);
+		if (addrlb) *addrlb = arr_section_baseaddress(xl);
 	}
 }
 
@@ -213,8 +220,8 @@ aststmt array_initializations_from_clauses(ompclause t, ompdir d)
 	}
 
 	if (t->type == OCFIRSTPRIVATE)
-		(st = array_initializations_from_varlist(t->u.varlist, t->type, d))
-		&& (list = ((list != NULL) ? BlockList(list, st) : st));
+		if ((st = array_initializations_from_varlist(t->u.varlist, t->type, d)))
+			list = ((list != NULL) ? BlockList(list, st) : st);
 	return (list);
 }
 
@@ -306,8 +313,8 @@ aststmt lastprivate_assignments_from_clauses(ompclause t)
 		assert(t != NULL);
 	}
 	if (t->type == OCLASTPRIVATE)
-		(st = lastprivate_assignments_from_varlist(t->u.varlist))
-		&& (list = ((list != NULL) ? BlockList(list, st) : st));
+		if ((st = lastprivate_assignments_from_varlist(t->u.varlist)))
+			list = ((list != NULL) ? BlockList(list, st) : st);
 	return (list);
 }
 
@@ -354,11 +361,13 @@ aststmt declarations_from_varlist(astdecl d, ompclt_e type, int operator)
 			st = xc_lastprivate_declaration(d->u.id);
 			break;
 		case OCPRIVATE:
-			st = xform_clone_declaration(d->u.id, NULL, false, NULL);
+			st = xform_clone_declaration_nosc(d->u.id, NULL, false, NULL);
 			break;
 		case OCCOPYIN:        /* This is handled entirely in x_parallel.c */
 		case OCSHARED:        /* These do not produce any declarations */
 		case OCCOPYPRIVATE:   /* This is handled entirely in x_single.c */
+			break;
+		default:
 			break;
 	}
 	if (st) list = ((list != NULL) ? BlockList(list, st) : st);
@@ -386,7 +395,7 @@ aststmt declarations_from_xlist(ompxli xl, ompclt_e type, int operator)
  * ompdir is only needed for error messages & validity checks
  */
 static
-aststmt declarations_from_clauses(enum dircontype dirtype, ompclause t)
+aststmt declarations_from_clauses(ompdirt_e dirtype, ompclause t)
 {
 	aststmt list = NULL, st = NULL;
 
@@ -405,12 +414,14 @@ aststmt declarations_from_clauses(enum dircontype dirtype, ompclause t)
 		case OCFIRSTPRIVATE:
 		case OCCOPYPRIVATE:
 		case OCLASTPRIVATE:
-			(st = declarations_from_varlist(t->u.varlist, t->type, t->subtype))
-			&& (list = ((list != NULL) ? BlockList(list, st) : st));
+			if ((st = declarations_from_varlist(t->u.varlist, t->type, t->subtype)))
+				list = ((list != NULL) ? BlockList(list, st) : st);
 			break;
 		case OCREDUCTION:
-			(st = declarations_from_xlist(t->u.xlist, t->type, t->subtype))
-			&& (list = ((list != NULL) ? BlockList(list, st) : st));
+			if ((st = declarations_from_xlist(t->u.xlist, t->type, t->subtype)))
+				list = ((list != NULL) ? BlockList(list, st) : st);
+			break;
+		default:
 			break;
 	}
 	return (list);
@@ -483,7 +494,7 @@ void checkNstore_varlist_vars(astdecl d, int clausetype, int opid)
 				exit_error(1, "(%s, line %d) openmp error:\n\t"
 				           "threadprivate variable '%s' cannot appear in a %s clause.\n",
 				           dc_vars_clause->file->name, dc_vars_clause->l,
-				           d->u.id->name, clausenames[clausetype]);
+				           d->u.id->name, ompclauseinfo[clausetype].name);
 			break;
 	}
 	/* Put the opid in the "value" field */
@@ -502,16 +513,46 @@ void checkNstore_xlist_vars(ompxli xl, int clausetype, int opid)
 	for (; xl; xl = xl->next)
 	{
 		if ((e = symtab_get(dc_vars, xl->id, IDNAME)) != NULL)
+		{
+			if (clausetype == OCMAP)
+			{
+				if (e->ival == OCREDUCTION)
+				{
+					if (opid != OC_tofrom)
+						exit_error(1, "(%s, line %d) openmp error:\n\t"
+								"variable `%s' cannot be declared as `map(%s)', "
+								"as it appears in a `reduction' clause.\n",
+								dc_vars_clause->file->name, dc_vars_clause->l,
+								xl->id->name, clausesubs[opid]);
+					return;
+				}
+			}
+			else if (clausetype == OCREDUCTION)
+			{
+				if (e->ival == OCMAP)
+				{
+					if (e->vval != OC_tofrom)
+						exit_error(1, "(%s, line %d) openmp error:\n\t"
+								"variable `%s' cannot be declared as `map(%s)', "
+								"as it appears in a `reduction' clause.\n",
+								dc_vars_clause->file->name, dc_vars_clause->l,
+								xl->id->name, clausesubs[e->vval]);
+					return;
+				}
+			}
+
 			exit_error(1, "(%s, line %d) openmp error:\n\t"
 								"variable `%s' appears more than once in "
 								"the directive's clause(s)\n",
 								dc_vars_clause->file->name, dc_vars_clause->l,
 								xl->id->name);
+		}
+			
 		if (symtab_get(stab, xl->id, IDNAME)->isthrpriv)
 			exit_error(1, "(%s, line %d) openmp error:\n\t"
 								"threadprivate variable '%s' cannot appear in a %s clause.\n",
 								dc_vars_clause->file->name, dc_vars_clause->l,
-								xl->id->name, clausenames[clausetype]);
+								xl->id->name, ompclauseinfo[clausetype].name);
 		/* Put the opid in the "value" field */
 		e = symtab_put(dc_vars, xl->id, IDNAME);
 		e->vval = opid;
@@ -545,14 +586,18 @@ void checkNstore_dcclause_vars(ompclause t)
 			break;
 		case OCREDUCTION:
 		case OCMAP:
+		case OCTASKREDUCTION:
 			if (t->u.xlist)
 				checkNstore_xlist_vars(t->u.xlist, t->type, t->subtype);
+			break;
+		default:
 			break;
 	}
 }
 
 
 /* Checks for duplicates AND keeps the list of vars; returns the table */
+/* TODO: replace symtab with sets */
 symtab xc_validate_store_dataclause_vars(ompdir d)
 {
 	if (dc_vars == NULL)
@@ -647,6 +692,8 @@ ompclt_e findvar_any_dataclause(symbol var, ompclause t)
 			if (t->u.varlist && findvar_xlist(var, t->u.xlist))
 				return (t->type);
 			break;
+		default:
+			break;
 	}
 	return (OCNOCLAUSE);
 }
@@ -717,7 +764,7 @@ aststmt xc_stored_vars_declarations(bool *has_last, bool *has_both,
 				st = xc_firstlastprivate_declaration(e->key);
 				break;
 			case OCPRIVATE:
-				st = xform_clone_declaration(e->key, NULL, false, NULL);
+				st = xform_clone_declaration_nosc(e->key, NULL, false, NULL);
 				break;
 			case OCCOPYIN:        /* Taken care in x_parallel.c */
 			case OCSHARED:        /* These do not produce any declarations */
@@ -743,7 +790,7 @@ aststmt xc_stored_vars_declarations(bool *has_last, bool *has_both,
  * Creates a local variable with the same name (with an optional initializer), 
  * plus a copy of/pointer to the original one.  I.e. the following:
  *   <spec> varbak = var, var [ = initer ]; or
- *   <spec> *varbak = &var, var [ = initer ]; or
+ *   <spec> *varbak = &var, var [ = initer ]; 
  *
  * @param var       The original variable whose declaration we want to reproduce
  * @param varbak    The copy of/pointer to the original variable
@@ -769,382 +816,133 @@ aststmt flr_privatize(symbol var, symbol varbak, int isptr, astexpr initer)
 	if (initer)
 		localvar = InitDecl(localvar, initer);
 	
-	/* <spec> *varbak = &var, var = <initializer>; */
-	return Declaration(ast_spec_copy_nosc(e->spec), DeclList(bakdecl, localvar));
+	/* Originally it was: <spec> *varbak = &var, var = <initializer>; 
+	 * However, we split it in two declarations because something goes wrong 
+	 * when later analyzing this declaration list
+	 */
+	//return Declaration(ast_spec_copy_nosc(e->spec), DeclList(bakdecl,localvar));
+	return BlockList(Declaration(ast_spec_copy_nosc(e->spec), bakdecl), 
+	                 Declaration(ast_spec_copy_nosc(e->spec), localvar));
 }
 
 
-/* Applies rules to ensure validity & OpenMP compliance of all clauses.
+static bool clauses_contain(ompclause t, ompclt_e c, ompdirt_e dnmod)
+{
+	if (t == NULL) return false;
+	if (t->type == OCLIST)
+	{
+		if (t->u.list.next != NULL)
+			if (clauses_contain(t->u.list.next, c, dnmod))
+				return true;
+		assert((t = t->u.list.elem) != NULL);
+	}
+	return (t->type == c && get_dirname_modifier(t) == dnmod);
+}
+
+
+/**
+ * Checks rules to ensure validity and OpenMP compliance of the given clause(s).
  * It won't check the variables inside the clauses.
+ *
+ * @param dirtype the directive type
+ * @param cl      the clause (list)
  */
-void xc_validate_clauses(enum dircontype dirtype, ompclause cl)
+void xc_validate_clauses(ompdirt_e dirtype, ompclause cl)
 {
 	ompclause t;
-	int hasnw = 0, hasord = 0, hasif = 0, hasnth = 0, hasdef = 0, hassch = 0,
-	    hasunt = 0, hascollapse = 0, hasfinal = 0, hasmerge = 0, hasprocbind = 0,
-	    hasdevice = 0, hasauto = 0, hasdefauto = 0;
+	int n;
+	ompdirt_e dnmod;
 
-	while (cl)
+	/* Count the clauses */
+	for (n = 0, t = cl; t; t = (t->type == OCLIST) ? t->u.list.next : NULL)
+	{
+		assert(((t->type == OCLIST) ? t->u.list.elem : t) != NULL);
+		n++;
+	}
+	
+	for ( ; cl; cl = (cl->type == OCLIST) ? cl->u.list.next : NULL)
 	{
 		t = (cl->type == OCLIST) ? cl->u.list.elem : cl;
-		assert(t != NULL);
+
+		if (t->type <= OCNOCLAUSE || t->type >= OCLASTCLAUSE)
+			exit_error(1, "(%s, line %d) openmp error:\n\t"
+			         	 "unknown clause type (%d) in `%s' directive\n",
+			         	 t->file->name, t->l, t->type, ompdirnames[dirtype]);
 		
-		switch (t->type)
+		/* check if clause is supported */
+		if (!clr_allowed(dirtype, t->type))
+			exit_error(1, "(%s, line %d) openmp error:\n\t"
+			           "%s clauses aren't allowed in `%s' directives\n",
+			           t->file->name, t->l, ompclauseinfo[t->type].name, 
+			           ompdirnames[dirtype]);
+
+		/* check for the ultimate property */
+		/* TODO: check also for directive-name modifier... */
+		if ((ompclauseinfo[t->type].props & CMSP_ULTIMATE) && cl->type == OCLIST)
+			exit_error(1, "(%s, line %d) openmp error:\n\t"
+			         "a %s clause must be the last clause on a directive.\n",
+			         t->file->name, t->l, ompclauseinfo[t->type].name);
+			
+		/* check for exclusiveness */
+		/* TODO: check also for directive-name modifier... */
+		if ((ompclauseinfo[t->type].props & CMSP_EXCLUSIVE) && n > 1)
+			exit_error(1, "(%s, line %d) openmp error:\n\t"
+			         "%s clauses must be exclusive (i.e. no other clauses allowed)\n",
+			         t->file->name, t->l, ompclauseinfo[t->type].name);
+			
+		/* check for directive-name modifier */
+		dnmod = get_dirname_modifier(t);
+		if (dnmod != DCNONE && !is_or_combines(dirtype, dnmod))
+			exit_error(1, "(%s, line %d) openmp error:\n\t"
+			           "the %s clause directive name modifier (%s) does not\n\t"
+			           "refer to the directive the clause belongs to (%s)\n",
+			           t->file->name, t->l, ompclauseinfo[t->type].name, 
+			           ompdirnames[dnmod], ompdirnames[dirtype]);
+
+		/* check for uniqueness */
+		if ((ompclauseinfo[t->type].props & CMSP_UNIQUE) && (cl->type == OCLIST) &&
+		    clauses_contain(cl->u.list.next, t->type, get_dirname_modifier(t)))
 		{
-			/* Data sharing clauses */
-
-			//TODO the checks here are obsolete except the one for auto and for
-			//default(auto)
-			case OCREDUCTION:
-				if (dirtype != DCPARALLEL && dirtype != DCFOR && dirtype != DCSECTIONS &&
-						dirtype != DCFOR_P && dirtype != DCPARFOR && dirtype != DCPARSECTIONS &&
-					  dirtype != DCTEAMS)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"reduction clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCSHARED:
-				if (dirtype != DCPARALLEL && dirtype != DCPARFOR &&
-						dirtype != DCPARSECTIONS && dirtype != DCTASK && dirtype != DCTEAMS)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"shared clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCCOPYIN:
-				if (dirtype != DCPARALLEL && dirtype != DCPARFOR &&
-						dirtype != DCPARSECTIONS)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"copyin clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCPRIVATE:
-			case OCFIRSTPRIVATE:
-				if (dirtype != DCPARALLEL && dirtype != DCFOR && dirtype != DCSECTIONS &&
-						dirtype != DCFOR_P && dirtype != DCPARFOR &&
-						dirtype != DCPARSECTIONS && dirtype != DCSINGLE && 
-						dirtype != DCTASK && dirtype != DCTARGET && dirtype != DCTEAMS)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"(first)private clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCCOPYPRIVATE:
-				if (dirtype != DCSINGLE)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"copyprivate clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCLASTPRIVATE:
-				if (dirtype != DCFOR && dirtype != DCSECTIONS &&
-						dirtype != DCFOR_P && dirtype != DCPARFOR && dirtype != DCPARSECTIONS)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"lastprivate clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-
-			/* Data mapping clauses */
-
-			case OCMAP:
-				if (dirtype != DCTARGENTERDATA && dirtype != DCTARGEXITDATA &&
-						dirtype != DCTARGET && dirtype != DCTARGETDATA)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"map clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCFROM:
-				if (dirtype != DCTARGETUPD)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"from clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCTO:
-				if (dirtype != DCTARGETUPD && dirtype != DCDECLTARGET)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"to clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCLINK:
-				if (dirtype != DCDECLTARGET)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"link clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCISDEVPTR:
-				if (dirtype != DCTARGET)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"is_device_ptr clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCUSEDEVPTR:
-				if (dirtype != DCTARGETDATA)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"use_device_ptr clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCDEFAULTMAP:
-				if (dirtype != DCTARGET)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"defaultmap clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-
-			/* Non-data clauses */
-
-			case OCIF:
-				if (hasif)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"multiple if clauses are not allowed in a directive\n",
-										t->file->name, t->l);
-				hasif = 1;
-				if (dirtype != DCPARALLEL && dirtype != DCPARFOR &&
-						dirtype != DCPARSECTIONS && dirtype != DCTASK &&
-						dirtype != DCTARGET && dirtype != DCTARGETDATA &&
-						dirtype != DCTARGENTERDATA && dirtype != DCTARGEXITDATA &&
-						dirtype != DCTARGETUPD && dirtype != DCCANCEL)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"if clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				if (t->modifier != OCM_none)
-				{
-					if ((dirtype == DCPARALLEL && t->modifier != OCM_parallel) ||
-							(dirtype == DCTARGET && t->modifier != OCM_target) ||
-							(dirtype == DCTARGETDATA && t->modifier != OCM_targetdata) ||
-							(dirtype == DCTARGENTERDATA && t->modifier != OCM_targetenterdata) ||
-							(dirtype == DCTARGEXITDATA && t->modifier != OCM_targetexitdata) ||
-							(dirtype == DCTARGETUPD && t->modifier != OCM_targetupdate) ||
-							(dirtype == DCTASK && t->modifier != OCM_task) ||
-							(dirtype == DCCANCEL && t->modifier != OCM_cancel) ||
-							(dirtype == DCPARFOR && t->modifier != OCM_parallel) ||
-							(dirtype == DCPARSECTIONS && t->modifier != OCM_parallel))
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"if clause modifier (%s) refers to illegal construct (%s)\n",
-										t->file->name, t->l, clausemods[t->modifier], 
-										ompdirnames[dirtype]);
-				}
-				break;
-			case OCFINAL:     /* OpenMP 3.1 */
-				if (hasfinal)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"multiple final clauses are not allowed in a directive\n",
-										t->file->name, t->l);
-				hasfinal = 1;
-				if (dirtype != DCTASK)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"final clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCMERGEABLE: /* OpenMP 3.1 */
-				if (hasmerge)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"multiple mergeable clauses are not allowed in a directive\n",
-										t->file->name, t->l);
-				hasmerge = 1;
-				if (dirtype != DCTASK)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"mergeable clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCNUMTHREADS:
-				if (hasnth)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"multiple num_threads clauses are not allowed in a directive\n",
-										t->file->name, t->l);
-				hasnth = 1;
-				if (dirtype != DCPARALLEL && dirtype != DCPARFOR &&
-						dirtype != DCPARSECTIONS)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"num_threads clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCDEVICE:
-				if (hasdevice)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"multiple device clauses are not allowed in a directive\n",
-										t->file->name, t->l);
-				hasnth = 1;
-				if (dirtype != DCTARGET && dirtype != DCTARGETDATA &&
-						dirtype != DCTARGENTERDATA && dirtype != DCTARGEXITDATA &&
-						dirtype != DCTARGETUPD)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"device clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCDEFAULT:
-				if (hasdef)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"multiple default clauses are not allowed in a directive\n",
-										t->file->name, t->l);
-				hasdef = 1;
-				if (dirtype != DCPARALLEL && dirtype != DCPARFOR &&
-						dirtype != DCPARSECTIONS && dirtype != DCTASK && dirtype != DCTEAMS)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"default clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				/* This one is needed for Aggelo's auto scoping */
-				if (t->subtype == OC_auto)
-				{
-					hasdefauto = 1;
-					if (!enableAutoscope)
-						exit_error(1, "(%s, line %d) error:\n\t"
-											"autoscoping has not been enabled (use --autoscope)\n",
-											t->file->name, t->l);
-					if (dirtype != DCPARALLEL && dirtype != DCPARFOR && 
-							dirtype != DCPARSECTIONS)
-						exit_error(1, "(%s, line %d) openmp error:\n\t"
-											"default(auto) clause isn't allowed in `%s' directives\n",
-											t->file->name, t->l, ompdirnames[dirtype]);
-				}
-				else
-					if (hasauto)
-						exit_error(1, "(%s, line %d) openmp error:\n\t"
-											"auto and default clauses collide\n",
-											t->file->name, t->l);
-				break;
-			case OCORDERED:
-			case OCORDEREDNUM:
-				if (hasord)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"multiple order clauses are not allowed in a directive\n",
-										t->file->name, t->l);
-				hasord = 1;
-				if (dirtype != DCFOR && dirtype != DCFOR_P && dirtype != DCPARFOR)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"ordered clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCSCHEDULE:
-				if (hassch)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"multiple schedule clauses are not allowed in a directive\n",
-										t->file->name, t->l);
-				hassch = 1;
-				if (dirtype != DCFOR && dirtype != DCFOR_P && dirtype != DCPARFOR)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"schedule clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCNOWAIT:
-				if (hasnw)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"multiple nowait clauses are not allowed in a directive\n",
-										t->file->name, t->l);
-				hasnw = 1;
-				if (dirtype != DCFOR && dirtype != DCSECTIONS && dirtype != DCSINGLE && 
-						dirtype != DCTARGET && dirtype != DCTARGENTERDATA && 
-						dirtype != DCTARGEXITDATA && dirtype != DCTARGETUPD)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"nowait clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCUNTIED:
-				if (hasunt)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"multiple untied clauses are not allowed in a directive\n",
-										t->file->name, t->l);
-				hasunt = 1;
-				if (dirtype != DCTASK)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"untied clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCCOLLAPSE:
-				if (hascollapse)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"multiple collapse clauses are not allowed in a directive\n",
-										t->file->name, t->l);
-				hascollapse = 1;
-				if (dirtype != DCFOR && dirtype != DCFOR_P && dirtype != DCPARFOR)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"collapse clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCPROCBIND:
-				if (hasprocbind)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"multiple proc_bind clauses are not allowed in a directive\n",
-										t->file->name, t->l);
-				hasprocbind = 1;
-				if (dirtype != DCPARALLEL && dirtype != DCPARFOR &&
-						dirtype != DCPARSECTIONS)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"proc_bind clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCAUTO: /* This one is needed for Aggelo's auto scoping */
+			exit_error(1, "(%s, line %d) openmp error:\n\t"
+			           "clause %s can only appear once in a directive\n",
+			           t->file->name,t->l, ompclauseinfo[t->type].name);
+		}
+		
+		/* special case: autoscoping */
+		if (t->type == OCDEFAULT)
+		{
+			/* This one is needed for Aggelo's auto scoping */
+			if (t->subtype == OC_auto)
+			{
 				if (!enableAutoscope)
 					exit_error(1, "(%s, line %d) error:\n\t"
 										"autoscoping has not been enabled (use --autoscope)\n",
 										t->file->name, t->l);
-				hasauto = 1;
-				if (dirtype != DCPARALLEL && dirtype != DCPARFOR &&
+				if (dirtype != DCPARALLEL && dirtype != DCPARFOR && 
 						dirtype != DCPARSECTIONS)
 					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"auto clauses aren't allowed in `%s' directives\n",
+										"default(auto) clause isn't allowed in `%s' directives\n",
 										t->file->name, t->l, ompdirnames[dirtype]);
-				if (hasdef && !hasdefauto)
+			}
+			else
+				if (xc_clauselist_get_clause(cl, OCAUTO, dirtype, false))
 					exit_error(1, "(%s, line %d) openmp error:\n\t"
-											"auto and default clauses collide\n",
-											t->file->name, t->l);
-				break;
-			case OCPARALLEL:
-			case OCSECTIONS:
-			case OCFOR:
-			case OCTASKGROUP:
-				if (dirtype != DCCANCEL && dirtype != DCCANCELLATIONPOINT)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"%s clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, clausenames[t->type],
-										ompdirnames[dirtype]);
-				break;
-			case OCDEPEND:  /* OpenMP 4.0 / 4.5 */
-				if (dirtype != DCTASK &&  dirtype != DCORDERED && dirtype != DCTARGET &&
-						dirtype != DCTARGENTERDATA && dirtype != DCTARGEXITDATA &&
-						dirtype != DCTARGETUPD)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"depend clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCNUMTEAMS:  /* OpenMP 4.0 */
-				if (dirtype != DCTEAMS && dirtype != DCTARGETTEAMS)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"num_teams clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCTHREADLIMIT:  /* OpenMP 4.0 */
-				if (dirtype != DCTEAMS && dirtype != DCTARGETTEAMS)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"thread_limit clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCHINT:  /* OpenMP 4.5 */
-				if (dirtype != DCCRITICAL)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"hint clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCPRIORITY:  /* OpenMP 4.5 */
-				if (dirtype != DCTASK)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"priority clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-			case OCTHREADS:  /* OpenMP 4.5 */
-				if (dirtype != DCORDERED)
-					exit_error(1, "(%s, line %d) openmp error:\n\t"
-										"threads clauses aren't allowed in `%s' directives\n",
-										t->file->name, t->l, ompdirnames[dirtype]);
-				break;
-
-			default:
-				exit_error(1, "(%s, line %d) openmp error:\n\t"
-									"unknown clause type (%d) in `%s' directive\n",
-									t->file->name, t->l, t->type, ompdirnames[dirtype]);
-				break;
+										"auto and default clauses collide\n",
+										t->file->name, t->l);
 		}
-		
-		cl = (cl->type == OCLIST)? cl->u.list.next : NULL;
+		if (t->type == OCAUTO)
+		{
+			/* This one is needed for Aggelo's auto scoping */
+			if (!enableAutoscope)
+				exit_error(1, "(%s, line %d) error:\n\t"
+									"autoscoping has not been enabled (use --autoscope)\n",
+									t->file->name, t->l);
+			if (xc_clauselist_get_clause(cl, OCDEFAULT, dirtype, false))
+				exit_error(1, "(%s, line %d) openmp error:\n\t"
+										"auto and default clauses collide\n",
+										t->file->name, t->l);
+		}
 	}
-	
-
 }
 
 
@@ -1153,36 +951,38 @@ void xc_validate_clauses(enum dircontype dirtype, ompclause cl)
  *
  * @param t    The OpenMP clauses we are searching in
  * @param type The type of clause we want to search for
- * @param what 0 if searching any, 1 if searching unique, 2 if searching all
- * @return     The clause(s) of the given type, or NULL if none exists
+ * @param dir  If the found clause has a modifier, then dir is the directive 
+ *             it should refer to, i.e. the clause directive name modifier must
+ *             be equal to dir or (if compound) equal to a directive included
+ *             in dir; dir = DCNONE *requires* that no directive name modifier 
+ *             exists; use dir = DCIGNORE to ignore the modifier. 
+ * @param all  false if loking for any, true if looking for all clauses
+ * @return     The clause(s) of the given type, or NULL if none exists;
+ *             if all clauses are needed, the returned clause(s) are copies 
+ *             (i.e. freeable).
  */
-ompclause xc_clauselist_get_clause(ompclause t, ompclt_e type, char what)
+ompclause xc_clauselist_get_clause(ompclause t, ompclt_e type, ompdirt_e dir,
+                                   bool all)
 {
 	ompclause c = NULL;
+	ompdirt_e mod;
 
 	if (t == NULL) return (NULL);
 	if (t->type == OCLIST)
 	{
 		if (t->u.list.next != NULL)
-			if ((c = xc_clauselist_get_clause(t->u.list.next, type, what)) != NULL
-			    && what == 0)
+			if ((c = xc_clauselist_get_clause(t->u.list.next, type, dir, all)) != NULL
+			    && !all)
 				return (c);        /* Found one, stop here */
 		assert((t = t->u.list.elem) != NULL);
 	}
-	if (t->type == type)
+	mod = get_dirname_modifier(c);
+	if (t->type == type && 
+	    (mod == DCNONE || dir == DCIGNORE || is_or_combines(dir, mod)))
 	{
-		if (what == 2)
-			t = ast_ompclause_copy(t);   /* get a copy */
-		if (!c)
-			c = t;
-		else
-		{
-			if (what == 1)
-				exit_error(1, "(%s, line %d) openmp error:\n\t"
-				           "multiple %s() clauses in directive.\n",
-				           t->file->name, t->l, clausenames[type]);
-			c = OmpClauseList(c, t);
-		}
+		if (all)
+			t = ast_ompclause_copy(t);     /* get a copy */
+		c = c ? OmpClauseList(c, t) : t;
 	}
 	return (c);
 }
@@ -1198,21 +998,354 @@ ompclause xc_clauselist_get_clause(ompclause t, ompclt_e type, char what)
  */
 ompclause xc_ompcon_get_clause(ompcon t, ompclt_e type)
 {
-	return (xc_clauselist_get_clause(t->directive->clauses, type, 0));
+	return xc_clauselist_get_clause(t->directive->clauses, type, t->type, false);
 }
 
 
 /**
- * Find a clause of a given type in a construct.
- * If the clause is not unique it generates an error.
+ * Search for a clause of a given type in perfectly nested constructs.
+ * If the clause is not found it generates an error
  *
- * @param t    The OpenMP construct we are searching in
+ * @param t    The outermost OpenMP construct we are searching in
  * @param type The type of clause we want to search for
- * @return     The leftmost clause of the given type (or NULL)
+ * @return     The clause of the given type (or NULL)
  */
-ompclause xc_ompcon_get_unique_clause(ompcon t, ompclt_e type)
+ompclause xc_ompcon_search_unique_clause(ompcon t, ompclt_e type)
 {
-	return (xc_clauselist_get_clause(t->directive->clauses, type, 1));
+	ompclause c = NULL;
+	ompcon *tptr = &t;
+
+	if (t == NULL) return NULL;
+
+	while ((c = xc_ompcon_get_clause(*tptr, type)) == NULL)
+	{
+		if ((*tptr == NULL) || ((*tptr)->body == NULL)) return NULL;
+		if ((*tptr)->body->type == COMPOUND) 
+		{
+			if ((*tptr)->body->body && (*tptr)->body->body->type == OMPSTMT)
+			{
+				tptr = &((*tptr)->body->body->u.omp);
+				continue;
+			}
+		}
+		if ((*tptr)->body->type != OMPSTMT) return NULL;
+		tptr = &((*tptr)->body->u.omp);
+	}
+
+	return c;
+}
+
+/**
+ * Search for all clauses of a given type in perfectly nested constructs
+ * (one per construct).
+ * If no clauses are found it generates an error
+ *
+ * @param t    The outermost OpenMP construct we are searching in
+ * @param type The type of clauses we want to search for
+ * @return     A list of clauses of the given type (or NULL)
+ */
+static ompclause xc_ompcon_search_all_clauses(ompcon t, ompclt_e type)
+{
+	ompclause c = NULL, c2 = NULL;
+	ompcon *tptr = &t;
+
+	if (t == NULL) return NULL;
+
+	while ((*tptr) != NULL)
+	{
+		if (((*tptr)->body == NULL)) return xc_ompcon_get_clause(*tptr, type);
+		if ((*tptr)->body->type == COMPOUND) 
+		{
+			if ((*tptr)->body->body && (*tptr)->body->body->type == OMPSTMT)
+				tptr = &((*tptr)->body->body->u.omp);
+		}
+
+		if ((c2 = xc_ompcon_get_clause(*tptr, type)) != NULL)
+			c = (c) ? OmpClauseList(c, c2) : c2;
+
+		if ((*tptr)->body->type != OMPSTMT) return c;
+		tptr = &((*tptr)->body->u.omp);
+	}
+
+	return c;
+}
+
+
+/* Calculates 3 dimensions given an expression that contains
+ * a product.
+ */
+astexpr expr_product_to_dimensions(astexpr expr)
+{
+	astexpr alldims, dimX = NULL, dimY = NULL, dimZ = NULL;
+	set(factor_st) factors = set_new(factor_st);
+	setelem(factor_st) e;
+
+	/* (1) Find and store all factors f1, f2, ..., fN from `expr' */
+	xar_create_factors_set(factors, expr);
+
+	/* (2) dimX = f1, dimY = f2 */
+	dimX = factors->first->key;
+	dimY = factors->first->next ? factors->first->next->key : numConstant(0);
+
+	/* (3) dimZ = f3 * f4 * ... * fN */
+	if (set_size(factors) >= 3)
+		for (e = factors->first->next->next; e; e = e->next)
+			dimZ = dimZ ? BinaryOperator(BOP_mul, dimZ, e->key) : e->key;
+	else
+		dimZ = numConstant(0);
+
+	alldims = Comma3(dimX, dimY, dimZ);
+		
+	return alldims;
+}
+
+/* 
+ * This function works on a single thread_limit() clause. We first find out
+ * which construct the clause belongs to. According to the cases we generate
+ * different initialization declarations:
+ * 
+ * CASE 1: #target teams thread_limit(expr)
+ * 
+ *   int __ompi_target_thread_limit = expr;
+ *   int __ompi_teams_thread_limit = __ompi_target_thread_limit;
+ * 
+ * 
+ * CASE 2: #target thread_limit(expr) { ... }
+ * 
+ *   int __ompi_target_thread_limit = expr;
+ * 
+ * SUBCASE 2.1: #target thread_limit(expr1) { #teams }
+ * 
+ *   int __ompi_teams_thread_limit = __ompi_target_thread_limit;
+ * 
+ * (as specified by OpenMP V6.0, 12.2, p. 394)
+ * 
+ * 
+ * CASE 3: #target { #teams thread_limit(expr) }
+ * 
+ *   int __ompi_teams_thread_limit = expr;
+ * 
+ * 
+ * ALL OTHER CASES:
+ * We keep the expression as is and do not generate an initdecl.
+ */
+static astexpr _handle_single_thread_limit_clause(ompclause *c)
+{
+	ompdirt_e parent_type = (*c)->parent->type;
+	astexpr c_copy = ast_expr_copy((*c)->u.expr),
+			tc = IdentName(clexpr_var_name(CLV_THREAD_LIMIT));
+	aststmt thrl_decl, teams_thrl_decl;
+
+	if (!xar_expr_has_constant_value(c_copy))
+	{
+		/* CASE 1 */
+		if (parent_type == DCTARGETTEAMS)
+		{
+			/* int __ompi_target_thread_limit = expr; */
+			thrl_decl = clexpr_var_new_initdecl(CLV_THREAD_LIMIT, &c_copy, true);
+			clexpr_var_set(CLV_THREAD_LIMIT, parent_type, c_copy, thrl_decl);
+			(*c)->u.expr = IdentName(clexpr_var_name(CLV_TEAMS_THREAD_LIMIT));
+
+			/* int __ompi_teams_thread_limit = __ompi_target_thread_limit; */
+			teams_thrl_decl = clexpr_var_new_initdecl(CLV_TEAMS_THREAD_LIMIT, &tc, false);
+
+			/* __ompi_teams_thread_limit */
+			c_copy = IdentName(clexpr_var_name(CLV_TEAMS_THREAD_LIMIT));
+			clexpr_var_set(CLV_TEAMS_THREAD_LIMIT, parent_type, c_copy, teams_thrl_decl);
+		}
+		/* CASE 2 */
+		else if (is_or_combines(parent_type, DCTARGET))
+		{
+			/* int __ompi_target_thread_limit = expr; */
+			thrl_decl = clexpr_var_new_initdecl(CLV_THREAD_LIMIT, &c_copy, true);
+			clexpr_var_set(CLV_THREAD_LIMIT, parent_type, c_copy, thrl_decl);
+	
+			if (search_nested_construct((*c)->parent->parent, DCTEAMS))
+			{
+				/* int __ompi_teams_thread_limit = __ompi_target_thread_limit; */
+				teams_thrl_decl = clexpr_var_new_initdecl(CLV_TEAMS_THREAD_LIMIT, &tc, false);
+				c_copy = IdentName(clexpr_var_name(CLV_TEAMS_THREAD_LIMIT));
+				clexpr_var_set(CLV_TEAMS_THREAD_LIMIT, parent_type, c_copy, teams_thrl_decl);
+			}
+		}
+		/* CASE 3 */
+		else if (is_or_combines(parent_type, DCTEAMS))
+		{
+			teams_thrl_decl = clexpr_var_new_initdecl(CLV_TEAMS_THREAD_LIMIT, &(*c)->u.expr, true);
+			c_copy = IdentName(clexpr_var_name(CLV_TEAMS_THREAD_LIMIT));
+			clexpr_var_set(CLV_TEAMS_THREAD_LIMIT, parent_type, c_copy, teams_thrl_decl);
+		}
+	}
+
+	return c_copy;
+}
+
+/*
+ * This function works on a list of 2 thread_limit() clauses; one deriving from
+ * a #target construct and the other from a #teams-related construct. The list 
+ * was constructed by xc_ompcon_search_all_clauses(), ensuring that #teams is nested 
+ * in the #target construct. 
+ * 
+ * We first find out which clause belongs to which construct and then we handle the
+ * following two cases: 
+ * 
+ * CASE 1: thread_limit(expr1) === thread_limit(expr2)
+ * 
+ *   int __ompi_target_thread_limit = expr;
+ *   int __ompi_teams_thread_limit = __ompi_target_thread_limit;
+ * 
+ * CASE 2: thread_limit(expr1) !== thread_limit(expr2)
+ * 
+ *   int __ompi_target_thread_limit = expr1;
+ *   int __ompi_teams_thread_limit = expr2;
+ */
+static astexpr _handle_list_thread_limit_clause(ompclause *list)
+{
+	clexprtype_e types[2];
+	ompclause clauses[2] = { (*list)->u.list.elem, (*list)->u.list.next };
+	aststmt decls[2];
+	astexpr thread_limit_ident = IdentName(clexpr_var_name(CLV_THREAD_LIMIT));
+	bool first_is_thread_limit = is_or_combines(clauses[0]->parent->type, DCTARGET);
+	int teams_idx = first_is_thread_limit ? 1 : 0,
+	    thread_idx = 1 - teams_idx, i;
+
+	/* Set types */
+	types[teams_idx] = CLV_TEAMS_THREAD_LIMIT;
+	types[thread_idx] = CLV_THREAD_LIMIT;
+
+	/* CASE 1 */
+	if (!xar_expr_has_constant_value(clauses[thread_idx]->u.expr) && 
+	    same_expr(clauses[0]->u.expr, clauses[1]->u.expr))
+	{
+		/* int __ompi_target_thread_limit = expr; 
+		 * expr gets replaced by thread_limit(__ompi_target_thread_limit)
+		 */
+		decls[thread_idx] = clexpr_var_new_initdecl(types[thread_idx], &clauses[thread_idx]->u.expr, true);
+
+		/* int __ompi_teams_thread_limit = __ompi_target_thread_limit;
+		 * we ditch the #teams thread_limit expr by replacing it with 0
+		 */
+		decls[teams_idx] = clexpr_var_new_initdecl(types[teams_idx], &thread_limit_ident, true);
+		clauses[teams_idx]->u.expr = numConstant(0);
+
+		clexpr_var_set(types[thread_idx], clauses[thread_idx]->parent->type,
+		               NULL, decls[thread_idx]);
+		clexpr_var_set(types[teams_idx], clauses[teams_idx]->parent->type,
+		               NULL, decls[teams_idx]);
+
+		/* We return __ompi_teams_thread_limit */
+		return IdentName(clexpr_var_name(CLV_TEAMS_THREAD_LIMIT));
+	}
+
+	/* CASE 2 */
+	for (i = 0; i < 2; ++i)
+	{
+		decls[i] = clexpr_var_new_initdecl(types[i], &clauses[i]->u.expr, true);
+		clexpr_var_set(types[i], clauses[i]->parent->type, clauses[i]->u.expr, decls[i]);
+	}
+
+	/* We return the #teams thread_limit() expression which might have changed to
+	 * __ompi_teams_thread_limit, if it was non-constant.
+	 */
+	return ast_expr_copy(clauses[teams_idx]->u.expr);
+}
+
+
+astexpr xc_ompcon_search_offload_params(ompcon t)
+{
+	astexpr numteamsmin = NULL, numteamsmax = NULL,
+	        thrlim = NULL, numthreads = NULL;
+	aststmt ntmindecl = NULL, ntmaxdecl = NULL, nthrdecl = NULL, teamdims_decl = NULL,
+	        threaddims_decl = NULL;
+	ompclause c;
+
+	if (t == NULL) return Comma4(ZeroExpr(), ZeroExpr(), ZeroExpr(), ZeroExpr());
+
+	/* num_teams([min]:max) */
+	if ((c = xc_ompcon_search_unique_clause(t, OCNUMTEAMS)) != NULL) 
+	{
+		if (c->u.x2.expr1)
+		{
+			ntmindecl = clexpr_var_new_initdecl(CLV_NUM_TEAMS_MIN, &(c->u.x2.expr1), true);
+			clexpr_var_set(CLV_NUM_TEAMS_MIN, c->parent->type, c->u.x2.expr1, ntmindecl);
+
+			/* expr will be either the same or __ompi_num_teams_min */
+			numteamsmin = ast_expr_copy(c->u.x2.expr1);
+		}
+
+		ntmaxdecl = clexpr_var_new_initdecl(CLV_NUM_TEAMS_MAX, &(c->u.x2.expr2), true);
+		teamdims_decl = Declaration(
+		                  Usertype(Symbol("unsigned long long")), 
+		                  InitDecl(
+		                    Declarator(
+		                      NULL, IdentifierDecl(Symbol(clexpr_var_name(CLV_TEAMDIMS_LIST)))
+		                    ), 
+		                    FunctionCall(
+		                      IdentName("ENCODE3_ULL"),
+		                      clexpr_var_expr(CLV_TEAMDIMS_LIST) != NULL
+		                        ? ast_expr_copy(clexpr_var_expr(CLV_TEAMDIMS_LIST))
+		                        : Comma3(ast_expr_copy(c->u.x2.expr2), ZeroExpr(), ZeroExpr())
+		                    ) 
+		                  )
+		                );
+		clexpr_var_set(CLV_TEAMDIMS_LIST, c->parent->type, 
+		               expr_product_to_dimensions(c->u.x2.expr2), teamdims_decl);
+		clexpr_var_set(CLV_NUM_TEAMS_MAX, c->parent->type, c->u.x2.expr2, ntmaxdecl);
+
+		/* expr will be either the same or __ompi_num_teams_max */
+		numteamsmax = ast_expr_copy(c->u.x2.expr2);
+	}
+
+	/* thread_limit(lim) */
+	if ((c = xc_ompcon_search_all_clauses(t, OCTHREADLIMIT)) != NULL)
+	{
+		if (c->type == OCLIST)
+			thrlim = _handle_list_thread_limit_clause(&c);
+		else
+			thrlim = _handle_single_thread_limit_clause(&c);
+	}
+
+	/* num_threads(nthr) */
+	if ((c = xc_ompcon_search_unique_clause(t, OCNUMTHREADS)) != NULL)
+	{
+		nthrdecl = clexpr_var_new_initdecl(CLV_NUM_THREADS, &(c->u.expr), true);
+		threaddims_decl = Declaration(
+		                  Usertype(Symbol("unsigned long long")), 
+		                  InitDecl(
+		                    Declarator(
+		                      NULL, IdentifierDecl(Symbol(clexpr_var_name(CLV_THREADDIMS_LIST)))
+		                    ), 
+		                    FunctionCall(
+		                      IdentName("ENCODE3_ULL"),
+		                      clexpr_var_expr(CLV_THREADDIMS_LIST) != NULL
+		                        ? ast_expr_copy(clexpr_var_expr(CLV_THREADDIMS_LIST))
+		                        : Comma3(ast_expr_copy(c->u.expr), ZeroExpr(), ZeroExpr())
+		                    ) 
+		                  )
+		                );
+		clexpr_var_set(CLV_THREADDIMS_LIST, c->parent->type, 
+		               expr_product_to_dimensions(c->u.expr), threaddims_decl);
+		clexpr_var_set(CLV_NUM_THREADS, c->parent->type, c->u.expr, nthrdecl);
+
+		numthreads = ast_expr_copy(c->u.expr);
+	}
+	/* Otherwise find the # of nested parallel regions: if at least one nested parallel
+	 * region exists (combined) use -1 to decide at runtime.
+	 */
+	else
+		if (search_nested_construct(t, DCPARALLEL) >= 1) 
+			numthreads = numConstant(DEVICETHREADS_RUNTIME);
+
+	return Comma5(
+		numteamsmin ? numteamsmin : ZeroExpr(),
+		numteamsmax ? numteamsmax : ZeroExpr(),
+		numthreads, // if NULL, it will be handled by xform_target() funcs
+		thrlim ? thrlim : ZeroExpr(),
+		Comma2(
+			IdentName(clexpr_var_name(CLV_TEAMDIMS_LIST)), 
+			IdentName(clexpr_var_name(CLV_THREADDIMS_LIST))
+		)
+	);
 }
 
 
@@ -1226,70 +1359,7 @@ ompclause xc_ompcon_get_unique_clause(ompcon t, ompclt_e type)
  */
 ompclause xc_ompcon_get_every_clause(ompcon t, ompclt_e type)
 {
-	return (xc_clauselist_get_clause(t->directive->clauses, type, 2));
-}
-
-
-static set(vars) split_comb_defnone;
-static void 
-split_combined_clauses(ompclause all, ompclause *parc, ompclause *wshc, int def)
-{
-	if (all == NULL) { *parc = *wshc = NULL; return; }
-	if (all->type == OCLIST)
-	{
-		split_combined_clauses(all->u.list.next, parc, wshc, def);
-		all = all->u.list.elem;
-		assert(all != NULL);
-	}
-	all = ast_ompclause_copy(all);
-	switch (all->type)
-	{
-		case OCIF:
-		case OCSHARED:
-		case OCCOPYIN:
-		case OCREDUCTION:
-		case OCNUMTHREADS:
-		case OCPRIVATE:
-		case OCDEFAULT:
-		case OCAUTO:
-			*parc = (*parc) ? OmpClauseList(*parc, all) : all;
-			break;
-		case OCFIRSTPRIVATE:
-		case OCLASTPRIVATE:
-			if (def)            /* Remember them */
-				ast_varlist2set(all->u.varlist, split_comb_defnone);
-		default:
-			*wshc = (*wshc) ? OmpClauseList(*wshc, all) : all;
-			break;
-	}
-}
-
-
-/* Take the clauses of a combined parallel-workshare statement and split them; 
- * some are given to parallel and some to the workshare. Parallel actually 
- * takes all the clauses it can take. A problem exists if there is a 
- * default(none) and a variable listed in a firstprivate and/or lastprivate 
- * clause; this is because these clauses are given to the worksharing
- * construct, resulting in implicit sharing resolution on the parallel 
- * construct (which is however disallowed due to default(none)).
- * Solution: we explicitely tag them as shared.
- */
-void xc_split_combined_clauses(ompclause all, ompclause *parc, ompclause *wshc)
-{
-	ompclause ocl = xc_clauselist_get_clause(all, OCDEFAULT, 0);
-	int       hasdef = (ocl != NULL && ocl->subtype == OC_defnone);
-	
-	if (hasdef)
-		set_init(vars, &split_comb_defnone);
-	
-	split_combined_clauses(all, parc, wshc, hasdef);
-	
-	/* Create a SHARED clause to give to the #parallel construct */
-	if (hasdef && !set_isempty(split_comb_defnone))
-	{
-		ocl = VarlistClause(OCSHARED, ast_set2varlist(split_comb_defnone));
-		*parc = (*parc) ? OmpClauseList(*parc, ocl) : ocl;
-	}
+	return xc_clauselist_get_clause(t->directive->clauses, type, t->type, true);
 }
 
 
@@ -1324,20 +1394,20 @@ void xc_split_target_clauses(ompclause all, ompclause *targc, ompclause *taskc)
  */
 static
 void varlist_get_vars(astdecl d, set(vars) s, 
-                      ompclt_e type, ompclsubt_e subt, ompclmod_e mod)
+                      ompclt_e type, ompclsubt_e subt, intvec_t mods)
 {
 	setelem(vars) e;
 
 	if (d->type == DLIST && d->subtype == DECL_idlist)
 	{
-		varlist_get_vars(d->u.next, s, type, subt, mod);
+		varlist_get_vars(d->u.next, s, type, subt, mods);
 		d = d->decl;
 	}
 	assert(d->type == DIDENT);
 	e = set_put_unique(s, d->u.id);
 	e->value.clause = type;
 	e->value.clsubt = subt;
-	e->value.clmod  = mod;
+	e->value.clmods = intvec_copy(mods);
 }
 
 
@@ -1353,7 +1423,7 @@ void xlist_get_vars(ompclause t, set(vars) s)
 		e->value.ptr    = xl;
 		e->value.clause = t->type;
 		e->value.clsubt = t->subtype;
-		e->value.clmod  = t->modifier;
+		e->value.clmods = intvec_copy(t->modifs);
 	}
 }
 
@@ -1373,10 +1443,11 @@ void clauselist_get_vars(ompclause t,
 	}
 	if (t->type == type && (subt == OC_DontCare || t->subtype == subt))
 	{
-		if (type == OCDEPEND || type == OCMAP || type == OCREDUCTION)
+		if (type == OCDEPEND || type == OCMAP || type == OCREDUCTION  || 
+		    type == OCTASKREDUCTION)
 			xlist_get_vars(t, s);
 		else
-			varlist_get_vars(t->u.varlist, s, type, t->subtype, t->modifier);
+			varlist_get_vars(t->u.varlist, s, type, t->subtype, t->modifs);
 	}
 }
 
@@ -1391,8 +1462,7 @@ void clauselist_get_vars(ompclause t,
  * @param s    An initiliazed set (must not be NULL) that after execution will
  * contain all the variables that appear in a "type" clause
  */
-void xc_ompcon_get_vars(ompcon t, 
-         ompclt_e type, ompclsubt_e subt, set(vars) s)
+void xc_ompcon_get_vars(ompcon t, ompclt_e type, ompclsubt_e subt, set(vars) s)
 {
 	clauselist_get_vars(t->directive->clauses, type, subt, s);
 }
@@ -1403,7 +1473,7 @@ void xc_ompcon_get_vars(ompcon t,
  */
 static
 void xlist_get_items(ompxli xl, set(xlitems) s, 
-                     ompclt_e type, ompclsubt_e subt, ompclmod_e mod)
+                     ompclt_e type, ompclsubt_e subt, intvec_t mods)
 {
 	setelem(xlitems) e;
 	
@@ -1412,7 +1482,7 @@ void xlist_get_items(ompxli xl, set(xlitems) s,
 		e = set_put(s, xl->id);
 		e->value.clause = type;
 		e->value.clsubt = subt;
-		e->value.clmod  = mod;
+		e->value.clmods = intvec_copy(mods);
 		e->value.xl     = xl;
 	}
 }
@@ -1432,7 +1502,7 @@ void clauselist_get_xlitems(ompclause t,
 		assert(t != NULL);
 	}
 	if (t->type == type && (subt == OC_DontCare || t->subtype == subt))
-		xlist_get_items(t->u.xlist, s, type, t->subtype, t->modifier);
+		xlist_get_items(t->u.xlist, s, type, t->subtype, t->modifs);
 }
 
 /**
@@ -1464,12 +1534,12 @@ void xc_ompcon_get_xlitems(ompcon t,
  *             depending on which one is not a pointer
  * @return     The new statement
  */
-inline aststmt xc_memcopy(astexpr to, astexpr from, astexpr size)
+aststmt xc_memcopy(astexpr to, astexpr from, astexpr size)
 {
 	needMemcpy = true;
 	return (
 	         FuncCallStmt(
-	           IdentName("memcpy"),
+	           "memcpy",
 	           Comma3(CastVoidStar(to), CastVoidStar(from), size)
 	         )
 	       );
@@ -1493,9 +1563,7 @@ aststmt xc_memfill(astexpr addr, astexpr nelems, astexpr nbytes, astexpr what)
 	if (what->type == CONSTVAL && strcmp(what->u.str, "0") == 0)
 	{
 		needMemset = true;                     /* Fill with zeroes */
-		return FuncCallStmt(
-		         IdentName("memset"),
-		         Comma3(CastVoidStar(addr), what, nbytes));
+		return FuncCallStmt("memset", Comma3(CastVoidStar(addr), what, nbytes));
 	}
 	
 	/* { int i; for (i = (<nelems>)-1; i >= 0; i--)  (<addr>)[i] = <what>; } */
@@ -1507,9 +1575,9 @@ aststmt xc_memfill(astexpr addr, astexpr nelems, astexpr nbytes, astexpr what)
 				For(
 					AssignStmt(
 						Identifier(loopidx),
-						BinaryOperator( BOP_sub, Parenthesis(nelems), numConstant(1) )
+						BinaryOperator( BOP_sub, Parenthesis(nelems), OneExpr() )
 					), 
-					BinaryOperator(BOP_geq, Identifier(loopidx), numConstant(0)), 
+					BinaryOperator(BOP_geq, Identifier(loopidx), ZeroExpr()), 
 					PostOperator(Identifier(loopidx), UOP_dec),    
 					Expression(
 						Assignment(
@@ -1521,4 +1589,154 @@ aststmt xc_memfill(astexpr addr, astexpr nelems, astexpr nbytes, astexpr what)
 				)
 			)
 		);
+}
+
+
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
+ *                                                               *
+ *     CLAUSE EXPRESSION STORE                                   *
+ *                                                               *
+ * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+
+/* Expressions from clauses, when non-constant, should be evaluated
+ * and stored in a new variable. We hold specific structs that hold
+ * the clause, the construct it belongs to and the initialization
+ * declaration for the variable.
+ * 
+ * Right now, The whole functionality relies on a static array, which 
+ * is not safe at all. Consider it as a temporary solution, it will be
+ * fixed in the future. Also, clexpr_var_new_initdecl() is independent
+ * of clause_var_set -- the main reason for that was to make it usable
+ * by x_teams.c and not mess up variables set by the outermost construct.
+ * 
+ * The flow is the following:
+ * 
+ * HOST:
+ *   Before transforming #target, the host searches for the offload 
+ *   params and creates initdecls for the clause expression vars 
+ *   calling clexpr_var_new_initdecl() / clexpr_var_set(). During
+ *   #target transformation, outline will catch those vars and put 
+ *   them in the DCT_UNSPECIFIED set, to declare them as firstprivate.
+ *   After outlining, it just outputs the initdecl for each var, if
+ *   it exists (=if the expr was non-constant).
+ * 
+ * GENERIC CODE TARGET:
+ *   Before transforming #target, it just creates initdecls for the
+ *   clause expression vars, replacing non-constant expressions with
+ *   the variable name.
+ * 
+ * CODE TARGETS (except for generic):
+ *   Before transforming #target, they create initdecls for the clause
+ *   expression vars. Within the transformation and during outlining they 
+ *   place the declared variables in the DCT_UNSPECIFIED set.
+ * 
+ */
+static struct { 
+	astexpr   expr;
+	ompdirt_e dirtype;
+	aststmt   initdecl;
+} clexpr_store[CLV_SIZE];
+
+char *clxvarnames[CLV_SIZE] = { 
+	"__ompi_num_teams_min", "__ompi_num_teams_max", "__ompi_target_thread_limit",
+	"__ompi_teams_thread_limit", "__ompi_num_threads", "__ompi_team_dimensions", 
+	"__ompi_thread_dimensions"
+};
+
+
+/* Given a non-constant clause expression, it creates an init declaration
+ * using a variable with the specified name. 
+ */
+aststmt clexpr_var_new_initdecl(clexprtype_e type, astexpr *clexpr, bool change_expr)
+{
+	symbol sym = Symbol(clxvarnames[type]);
+	aststmt initdecl = NULL;
+
+	if (!(*clexpr)) return NULL;
+
+	if (((*clexpr)->type) != IDENT || ((*clexpr)->u.sym != sym))
+	{
+		if (!xar_expr_has_constant_value(*clexpr))
+		{
+			initdecl = Declaration(Declspec(SPEC_int),
+							InitDecl(
+							Declarator(NULL, IdentifierDecl(sym)),
+							*clexpr
+							)
+						);
+			if (change_expr) 
+				*clexpr = Identifier(sym);
+		}
+	}
+
+	return initdecl;
+}
+
+/* Returns true if there is an initdecl for a specific variable type 
+ */
+bool clexpr_var_has_initdecl(clexprtype_e type)
+{
+	assert((type > CLV_FIRST) && (type < CLV_SIZE));
+	return ((clexpr_store[type].initdecl != NULL));
+}
+
+/* Prepends the initdecl of a specific variable to a statement,
+ * if it exists.
+ */
+void clexpr_var_prepend_initdecl(clexprtype_e type, aststmt where)
+{
+	if (!clexpr_var_has_initdecl(type)) return;
+	ast_stmt_in_place_prepend(where, clexpr_store[type].initdecl);
+}
+
+/* Getters 
+ */
+aststmt clexpr_var_initdecl(clexprtype_e type)
+{
+	if (!clexpr_var_has_initdecl(type)) return NULL;
+	return clexpr_store[type].initdecl;
+}
+
+astexpr clexpr_var_expr(clexprtype_e type)
+{
+	return clexpr_store[type].expr;
+}
+
+char *clexpr_var_name(clexprtype_e type)
+{
+	return clxvarnames[type];
+}
+
+ompdirt_e clexpr_var_parent_dirtype(clexprtype_e type)
+{
+	return clexpr_store[type].dirtype;
+}
+
+
+/* Set a clexpr variable 
+ */
+void clexpr_var_set(clexprtype_e type, ompdirt_e dirtype, astexpr expr, aststmt initdecl)
+{
+	assert(type > CLV_FIRST && type < CLV_SIZE);
+
+	clexpr_store[type].expr = expr;
+	clexpr_store[type].dirtype = dirtype;
+	if (initdecl)
+	{
+		ast_declare_decllist_vars(initdecl->u.declaration.spec, initdecl->u.declaration.decl);
+		clexpr_store[type].initdecl = initdecl;
+	}
+}
+
+/* Reset everything 
+ */
+void clexpr_vars_reset(void)
+{
+	clexprtype_e c;
+	for (c = CLV_FIRST + 1; c < CLV_SIZE; c++)
+	{
+		clexpr_store[c].expr = NULL;
+		clexpr_store[c].initdecl = NULL;
+		clexpr_store[c].dirtype = DCNONE;
+	}
 }

@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_show.c -- prints out the tree; makes it look good, too. */
@@ -262,20 +262,20 @@ void ast_stmt_show(aststmt tree)
 		case STATEMENTLIST:
 		{
 			aststmt ch;
-			int     lastdef = 0;
+			bool lastdef = false;
 
 			/* If my rightmost child of the left subtree is a DECLARATION and
 			 * the leftmost child of my right subtree is not, then this is
 			 * where declarations end.
 			 */
-			for (ch = tree->u.next; ch->type == STATEMENTLIST; ch = ch->body)
+			for (ch = tree->u.next; ch && ch->type == STATEMENTLIST; ch = ch->body)
 				;
-			if (ch->type == DECLARATION)
+			if (ch && ch->type == DECLARATION)
 			{
-				for (ch = tree->body; ch->type == STATEMENTLIST; ch = ch->u.next)
+				for (ch = tree->body; ch && ch->type == STATEMENTLIST; ch = ch->u.next)
 					;
 				if (ch->type != DECLARATION)
-					lastdef = 1;
+					lastdef = true;
 			}
 			ast_stmt_show(tree->u.next);
 			if (lastdef)
@@ -414,7 +414,7 @@ void ast_expr_show(astexpr tree)
 			else
 			{
 				printf("{\n");
-				indlev += 2; indent();
+				indlev++; indent();
 			}
 			ast_expr_show(tree->left);
 			if (tree->left->type != COMMALIST)
@@ -422,7 +422,7 @@ void ast_expr_show(astexpr tree)
 			else
 			{
 				printf("\n");
-				indlev--; indent(); indlev--;
+				indlev--; indent();
 				printf("}");
 			}
 			break;
@@ -441,14 +441,16 @@ void ast_expr_show(astexpr tree)
 			break;
 		case UOP:
 			printf("%s", UOP_symbols[tree->opid]);
-			if (tree->opid == UOP_sizeoftype || tree->opid == UOP_sizeof)
+			if (tree->opid == UOP_sizeoftype || tree->opid == UOP_alignoftype || 
+			    tree->opid == UOP_sizeof)
 				printf("(");
-			if (tree->opid == UOP_sizeoftype || tree->opid == UOP_typetrick)
+			if (tree->opid == UOP_sizeoftype || tree->opid == UOP_alignoftype || 
+			    tree->opid == UOP_typetrick)
 				ast_decl_show(tree->u.dtype);
 			else
 				ast_expr_show(tree->left);
-			if (tree->opid == UOP_paren || tree->opid == UOP_sizeoftype
-			    || tree->opid == UOP_sizeof)
+			if (tree->opid == UOP_paren || tree->opid == UOP_sizeoftype || 
+			    tree->opid == UOP_alignoftype || tree->opid == UOP_sizeof)
 				printf(")");
 			break;
 		case BOP:
@@ -520,10 +522,10 @@ void ast_spec_show(astspec tree)
 					if (tree->body)
 					{
 						printf(" {\n");
-						indlev += 2 ; indent();
+						indlev++; indent();
 						ast_spec_show(tree->body);
 						printf("\n");
-						indlev--; indent(); indlev--;
+						indlev--; indent();
 						printf("}");
 					}
 					break;
@@ -540,10 +542,9 @@ void ast_spec_show(astspec tree)
 					if (tree->u.decl)
 					{
 						printf(" {\n");
-						indlev += 2; indent();
-						ast_decl_show(tree->u.decl);
-						printf("\n");
-						indlev--; indent(); indlev--;
+						indlev++; indent();
+						ast_decl_show(tree->u.decl);    /* Fields produce \n */
+						indlev--; indent();
 						printf("}");
 					}
 					break;
@@ -585,8 +586,23 @@ void ast_spec_show(astspec tree)
 		case ATTRSPEC:
 			printf("__attribute__(( %s ))", tree->u.txt ? tree->u.txt : "");
 			break;
+		case ASMNAMESPEC:
+			printf("__asm__( %s )", tree->u.txt ? tree->u.txt : "");
+			break;
+		case TYPEOFEXPR:
+			printf("__typeof__(");
+			if (tree->u.expr)
+				ast_expr_show(tree->u.expr);
+			printf(")");
+			break;
+		case TYPEOFTYPE:
+			printf("__typeof__(");
+			if (tree->u.decl)
+				ast_decl_show(tree->u.decl);
+			printf(")");
+			break;
 		default:
-			fprintf(stderr, "[ast_spec_show]: b u g !!\n");
+			fprintf(stderr, "[ast_spec_show]: b u g (type=%d)!!\n", tree->type);
 	}
 	fflush(stdout);
 }
@@ -601,8 +617,26 @@ void ast_decl_show(astdecl tree)
 			break;
 		case DPAREN:
 			printf("(");
-			ast_decl_show(tree->decl);
-			printf(")");
+			/* To make sure that (declarator) is printed with the postspecs
+			 * outside the parentheses, we need to repeat its printout with care... 
+			 */
+			if (tree->decl && tree->decl->type == DECLARATOR && tree->decl->postspec)
+			{
+				if (tree->decl->spec)      /* pointer */
+				{
+					ast_spec_show(tree->decl->spec);
+					printf(" ");
+				}
+				ast_decl_show(tree->decl->decl);
+				printf(") ");
+				ast_spec_show(tree->decl->postspec);
+				printf(" ");
+			}
+			else 
+			{
+				ast_decl_show(tree->decl);
+				printf(")");
+			}
 			break;
 		case DARRAY:
 			if (tree->decl) /* Maybe abstract declarator */
@@ -640,6 +674,12 @@ void ast_decl_show(astdecl tree)
 				printf(" ");
 			}
 			ast_decl_show(tree->decl);
+			if (tree->postspec)      /* post-declarator specifiers */
+			{
+				printf(" ");
+				ast_spec_show(tree->postspec);
+				printf(" ");
+			}
 			break;
 		case ABSDECLARATOR:
 			if (tree->spec)      /* pointer */
@@ -675,7 +715,7 @@ void ast_decl_show(astdecl tree)
 			}
 			if (tree->decl)
 				ast_decl_show(tree->decl);
-			printf(";");
+			printf(";\n");
 			break;
 		case DCASTTYPE:
 			ast_spec_show(tree->spec);
@@ -701,8 +741,8 @@ void ast_decl_show(astdecl tree)
 					ast_decl_show(tree->decl);
 					break;
 				case DECL_fieldlist:
-					ast_decl_show(tree->u.next);
-					printf("\n"); indent();
+					ast_decl_show(tree->u.next);    /* Fields produce \n */
+					indent();
 					ast_decl_show(tree->decl);
 					break;
 				default:
@@ -710,7 +750,8 @@ void ast_decl_show(astdecl tree)
 			}
 			break;
 		default:
-			fprintf(stderr, "[ast_decl_show]: b u g !!\n");
+			fprintf(stderr, "[ast_decl_show]: b u g (type=%d)!!\n", tree->type);
+
 	}
 	fflush(stdout);
 }
@@ -756,8 +797,39 @@ static void ast_ompxli_show(ompxli xl)
 }
 
 
-void ast_ompclause_show(ompclause t)
+/* Avoid printing data reduction identifiers yet */
+static void modifs_show(int *mod, bool isfirst, bool islast, void *ignore)
 {
+	if (*mod != OCM_none && (*mod & OCM_reductionid) == 0)
+		printf("%s%c ", IsDirnameModifier(*mod) ? 
+		                  ompdirnames[UnpackModifier(*mod)] :
+		                  clausemods[*mod], islast ? ':' : ',');
+}
+
+
+static void modifs_show_nocolon(int *mod, bool isfirst, bool islast, void *ignr)
+{
+	if (*mod != OCM_none && (*mod & OCM_reductionid) == 0)
+		printf("%s, ", IsDirnameModifier(*mod) ? 
+		                  ompdirnames[UnpackModifier(*mod)] :
+		                  clausemods[*mod]);
+}
+
+
+static void modifs_show_nolastcomma(int *mod, bool isf, bool islast, void *ignr)
+{
+	if (*mod != OCM_none && (*mod & OCM_reductionid) == 0)
+		printf("%s%s", IsDirnameModifier(*mod) ? 
+		                  ompdirnames[UnpackModifier(*mod)] :
+		                  clausemods[*mod], islast ? "" : ", ");
+}
+
+
+void ast_ompclause_show(ompclause t)
+{ 
+	bool specialmods;
+	
+	if (t == NULL) return;
 	if (t->type == OCLIST)
 	{
 		if (t->u.list.next != NULL)
@@ -768,68 +840,99 @@ void ast_ompclause_show(ompclause t)
 		assert((t = t->u.list.elem) != NULL);
 	}
 
-	printf("%s", clausenames[t->type]);
+	switch (t->type)
+	{
+		case OCNUMTEAMS:
+		case OCDEPEND:
+		case OCREDUCTION:
+		case OCINREDUCTION:
+		case OCTASKREDUCTION:
+		case OCMAP:
+			specialmods = true;
+			break;
+		default:
+			specialmods = false;
+	}
+	
+	/* Show clause name and possible modifiers */
+	printf("%s", ompclauseinfo[t->type].name);
+	if (t->modifs || ompclauseinfo[t->type].noargs == false)
+		printf("(");
+	if (t->modifs && !(ompclauseinfo[t->type].props & CMSP_POSTMODIFIED))
+	{
+		if (specialmods)
+			intvec_iterate(t->modifs, modifs_show_nocolon, NULL);
+		else
+			intvec_iterate(t->modifs, modifs_show, NULL);
+	}
+	
 	switch (t->type)
 	{
 		case OCIF:
-			if (t->modifier != OCM_none)
-				printf("(%s: ", clausemods[t->modifier]);
-			else
-				printf("("); 
-			ast_expr_show(t->u.expr); printf(")");
-			break;
 		case OCFINAL:
 		case OCNUMTHREADS:
 		case OCDEVICE:
-		case OCNUMTEAMS:
 		case OCTHREADLIMIT:
 		case OCHINT:
 		case OCPRIORITY:
-			printf("("); ast_expr_show(t->u.expr); printf(")");
+		case OCFILTER:
+		case OCTAG:
+		/* new-clause.sh:ast_show_expr */
+			ast_expr_show(t->u.expr);
 			break;
+			
+		case OCNUMTEAMS:
+			if (t->u.x2.expr1)
+			{
+				ast_expr_show(t->u.x2.expr1);
+				printf(": ");
+			}
+			ast_expr_show(t->u.x2.expr2);
+			break;
+			
+		case OCDISTSCHEDULE:
 		case OCSCHEDULE:
-			printf("(");
-			if (t->modifier != OCM_none)
-				printf("%s:", clausemods[t->modifier]);
-			printf("%s%s", clausesubs[t->subtype], t->u.expr ? ", " : " ");
+			printf("%s%s", clausesubs[t->subtype], t->u.expr ? ", " : "");
 			if (t->u.expr)
 				ast_expr_show(t->u.expr);
-			printf(")");
 			break;
+			
 		case OCDEFAULT:
 		case OCPROCBIND:
-			printf("(%s)", clausesubs[t->subtype]);
+		case OCFAIL:
+		case OCATOMICDEFAULTMEMORDER:
+		case OCAT:
+		case OCSEVERITY:
+			printf("%s", clausesubs[t->subtype]);
 			break;
+		case OCCOLLAPSE:
+		case OCORDEREDNUM:
+			printf("%d", t->subtype);
+			break;
+			
 		case OCDEPEND:
 			if (t->subtype == OC_sink)
 			{
-				printf("(%s: ", clausesubs[t->subtype]);
+				printf("%s: ", clausesubs[t->subtype]);
 				if (t->u.expr)
 					ast_expr_show(t->u.expr);
-				printf(")");
 				break;
 			}
 			if (t->subtype == OC_source)
 			{
-				printf("(%s)", clausesubs[t->subtype]);
+				if (t->modifs) printf(": ");
+				printf("%s", clausesubs[t->subtype]);
 				break;
 			}
+			/* task dependency; fall through */
 		case OCREDUCTION:
 		case OCMAP:
-			if (t->modifier != OCM_none)
-				printf("(%s,%s:  ", clausemods[t->modifier], clausesubs[t->subtype]);
-			else
-				printf("(%s: ", clausesubs[t->subtype]);
+		case OCINREDUCTION:
+		case OCTASKREDUCTION:
+			printf("%s: ", clausesubs[t->subtype]);
 			ast_ompxli_show(t->u.xlist);
-			printf(")");
 			break;
-		case OCTO:
-		case OCFROM:
-		case OCLINK:
-			printf("(");
-			ast_ompxli_show(t->u.xlist);
-			printf(")");
-			break;
+			
 		case OCCOPYIN:
 		case OCPRIVATE:
 		case OCCOPYPRIVATE:
@@ -839,23 +942,34 @@ void ast_ompclause_show(ompclause t)
 		case OCISDEVPTR:
 		case OCUSEDEVPTR:
 		case OCAUTO:
-			printf("("); ast_decl_show(t->u.varlist); printf(")");
+			ast_decl_show(t->u.varlist);
 			break;
-		case OCNOWAIT:
-		case OCORDERED:
-		case OCUNTIED:
-		case OCMERGEABLE:
-		case OCPARALLEL:
-		case OCSECTIONS:
-		case OCFOR:
-		case OCTASKGROUP:
-		case OCDEFAULTMAP:
+		case OCTO:
+		case OCFROM:
+		case OCLINK:
+			ast_ompxli_show(t->u.xlist);
 			break;
-		case OCCOLLAPSE:
-		case OCORDEREDNUM:
-			printf("(%d)", t->subtype);
+			
+		case OCMESSAGE:
+			printf("%s", t->s->name);
+			break;
+		case OCEXT:
+			printf("%s", t->s->name);
+			break;
+			
+		default:   /* Plain clauses, with no args */
 			break;
 	}
+	
+	/* Close by possibly adding post-modifiers */
+	if (t->modifs && (ompclauseinfo[t->type].props & CMSP_POSTMODIFIED))
+	{
+		if (!specialmods)
+			printf(" :");
+		intvec_iterate(t->modifs, modifs_show_nolastcomma, NULL);
+	}
+	if (t->modifs || ompclauseinfo[t->type].noargs == false)
+		printf(")");
 }
 
 
@@ -905,7 +1019,7 @@ void ast_ompcon_show(ompcon t)
 		indent();
 		ast_stmt_show(t->body);
 	}
-	if (t->type == DCDECLTARGET && t->body)  /* v4.0 style */
+	if (t->type == DCDECLARETARGET && t->body)  /* v4.0 style */
 		printf("#pragma omp end %s\n", ompdirnames[t->type]);
 }
 
@@ -916,6 +1030,7 @@ void ast_show(aststmt tree)
 	indlev = 0;
 	ast_stmt_show(tree);
 }
+
 
 static void show_stderr(void *tree, void (*func)(void *))
 {
@@ -931,6 +1046,7 @@ static void show_stderr(void *tree, void (*func)(void *))
 	dup2(backup, 1);         /* restore stdout */
 	close(backup);
 }
+
 
 void ast_expr_show_stderr(astexpr tree)
 {
@@ -992,8 +1108,8 @@ void ast_oxclause_show(oxclause t)
 		}
 		assert((t = t->u.list.elem) != NULL);
 	}
-
-	printf("%s", oxclausenames[t->type]);
+	if (t->type !=OX_OCTAG)
+		printf("%s", oxclausenames[t->type]);
 	switch (t->type)
 	{
 		case OX_OCREDUCE:
@@ -1012,6 +1128,7 @@ void ast_oxclause_show(oxclause t)
 		case OX_OCHINTS:
 		case OX_OCSTART:
 		case OX_OCSTRIDE:
+		case OX_OCTAG:
 			printf("("); ast_expr_show(t->u.expr); printf(")");
 			break;
 		case OX_OCLOCAL:
@@ -1023,6 +1140,8 @@ void ast_oxclause_show(oxclause t)
 			       t->u.value == OX_SCOPE_WGLOBAL ? "workers,global" :
 			       "???");
 			break;
+		default:
+			break;
 	}
 }
 
@@ -1030,8 +1149,15 @@ void ast_oxclause_show(oxclause t)
 void ast_oxdir_show(oxdir t)
 {
 	printf("#pragma ompix %s ", oxdirnames[t->type]);
-	if (t->clauses)
-		ast_oxclause_show(t->clauses);
+	if (t->type == OX_DCPROCEXT)
+	{
+		printf("(");
+		ast_decl_show(t->varlist);
+		printf(")");
+	}
+	else
+		if (t->clauses)
+			ast_oxclause_show(t->clauses);
 	printf("\n");
 }
 

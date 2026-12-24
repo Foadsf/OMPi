@@ -1,0 +1,61 @@
+/*
+  OMPi OpenMP Compiler
+  == Copyright since 2001 the OMPi Team
+  == Dept. of Computer Science & Engineering, University of Ioannina
+
+  This file is part of OMPi.
+
+  OMPi is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+
+  OMPi is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with OMPi; if not, write to the Free Software
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
+*/
+
+/* math.comp
+ * Math function replacements for Vulkan.
+ * It is to be appended to a compute shader as-is.
+ */
+
+/* Do not delete the following comment */
+/* <libdevpart.comp> */
+
+#define fabsf(x)        abs(x)
+#define fdimf(x, y)     max((x) - (y), 0.0)
+#define floorf(x)       floor(x)
+#define fmaf(x, y, z)   fma(x, y, z)
+#define fmaxf(x, y)     max(x, y)
+#define fminf(x, y)     min(x, y)
+#define fmodf(x, y)     mod(x, y)
+#define frexpf(x, y)    frexp(x, y) 
+#define hypotf(x, y)    length(vec2(x, y))
+
+#define expf(x)         exp(x)
+#define exp2f(x)        exp2(x)
+#define logf(x)         log(x)
+#define log2f(x)        log2(x)
+#define log10f(x)       (log(x) / log(10.0))
+#define powf(x, y)      pow(x, y)
+
+#define sinf(x)         sin(x)
+#define cosf(x)         cos(x)
+#define tanf(x)         tan(x)
+#define asinf(x)        asin(x)
+#define acosf(x)        acos(x)
+#define atanf(x)        atan(x)
+#define atan2f(y, x)    atan(y, x)
+
+#define ceilf(x)        ceil(x)
+#define truncf(x)       trunc(x)
+#define roundf(x)       round(x)
+#define copysignf(x, y) copysign(x, y)
+
+#define sqrtf(x)        sqrt(x)

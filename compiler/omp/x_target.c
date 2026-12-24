@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_target.c */
@@ -31,425 +31,54 @@
 #include "ast_print.h"
 #include "ast_vars.h"
 #include "ast_xform.h"
+#include "ast_types.h"
+#include "ast_assorted.h"
+#include "ast_csource.h"
+#include "ast_xformrules.h"
+#include "ast_arith.h"
+#include "ast_show.h"
 #include "x_target.h"
 #include "x_map.h"
 #include "x_decltarg.h"
 #include "x_clauses.h"
-#include "x_types.h"
-#include "x_arith.h"
 #include "x_task.h"
+#include "x_parallel.h"
+#include "x_teams.h"
+#include "x_for.h"
 #include "symtab.h"
 #include "ompi.h"
 #include "outline.h"
 #include "str.h"
 #include "builder.h"
-
-//#define DEVENV_DBG
+#include "x_combine.h"
+#include "cfg.h"
+#include "codetargs.h"
+// #define DEVENV_DBG
 #ifdef DEVENV_DBG
 #include "ast_show.h"
 #endif
 
-#define HOSTDEV_ID  0 /* We should probably move these into common */
-#define AUTODEV_ID -1 /* (along with the ones from ort.h)          */
+bool targetTask      = false; 
 
 /* TODO should probably split this into multiple files */
 
-/* A tree holding the current target code
- */
-aststmt targtree = NULL, targnewglobals = NULL;
-int     targetnum;
-
-typedef struct target_list_
+aststmt device_statement(astexpr ifexpr, astexpr deviceexpr)
 {
-	char                *kernelfile;
-	char                *functionName;
-	aststmt              tree, newglobals, rep_struct;
-	bool                 emptyde;              /* true if empty data env */
-	astexpr              decl_struct;
-	set(cgfun)           calledfuncs;          /* all called funcs */
-	aststmt              gpu_wrapper_body;     /* for OpenCL/CUDA */
-	astdecl              gpu_wrapper_params;   /* for OpenCL/CUDA */
-	targstats_t         *ts;                   /* For CARS */
-	struct target_list_ *next;
-} *target_list_t;
-
-/* A list containing all the target trees */
-target_list_t Targets = NULL;
-
-#define WRAPPER_ARG_NAME "__devdata"
-#define DEVENV_STRUCT_NAME "_dev_data"
-#define KERNELHEADER "#if defined(__OMPI_CL_KERNEL__)\n"\
-                     "\t#define __DEVSPEC global\n"\
-                     "\t#define __DEVQLFR\n"\
-                     "\t#define __DEVKERN __kernel void\n"\
-                     "#elif defined(__OMPI_CUDA_KERNEL__)\n"\
-                     "\t#define __DEVSPEC\n"\
-                     "\t#define __DEVQLFR __device__\n"\
-                     "\t#define __DEVKERN extern \"C\" __global__ void\n"\
-                     "#else\n"\
-                     "\t#define __DEVSPEC\n"\
-                     "\t#define __DEVQLFR\n"\
-                     "\t#define __DEVKERN\n"\
-                     "#endif\n\n"
-#define HOSTKERNDEFS "#define __DEVSPEC\n"\
-                     "#define __DEVQLFR\n"\
-                     "#define __DEVKERN\n\n"
-  
-
-/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
- *                                                               *
- *     KERNEL-RELATED CODE                                       *
- *                                                               *
- * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
-
-
-/**
- * Here we produce code for the declared variables and add it to the outlined
- * areas. This function is called just before *_ompi.c file is printed.
- */
-void produce_decl_var_code()
-{
-	aststmt  varinits = NULL, regstmts = NULL, structinit;
-	target_list_t t;
-
-	bld_head_add(verbit(HOSTKERNDEFS));   /* Definitions for the host file */
-
-	/* If there are no declared variables we don't need nothing */
-	if (!declvars_exist())
-		return;
-
-	decltarg_struct_code(&varinits, &regstmts, &structinit);
-
-	/* Insert the code for the variables on each target */
-	for (t = Targets; t; t = t->next)
-	{
-		/* Place the decl struct right after the _data_denv code.
-		 * This must be obeyed since at runtime, it is assumed that
-		 * any link() variables have already been mapped before getting
-		 * their address from this decl struct.
-		 */
-		ast_stmt_append(t->rep_struct, ast_copy(structdecl));
-		/* Add the initialization of the struct */
-		ast_stmt_append(t->rep_struct, ast_copy(structinit));
-		/* Add the struct to the offload function.
-		 * Here we replace the '0' with '_decl_data'
-		 */
-		free(t->decl_struct->left);  /* Free the "numConstant(0)" */
-		t->decl_struct->left = Identifier(declstructVar);
-	}
-	ast_free(structinit);
-
-	if (varinits)
-		bld_ortinits_add(varinits);
-	bld_ortinits_add(regstmts);
-}
-
-
-/* Typical wrapper for the actual _kernelFuncXX_():
- * 
- * void * _bindFunc_(void * __decl_data) {
- *   <bindcmds>          // bind declared variables
- * }
- * void * _kernelFunc_(void * __dev_data, void * __decl_data) {
- *   <body>              // call _bindFunc() and actual _kernelFuncXX_() 
- * }
- */
-static 
-aststmt produce_typical_wrapper(char *kfuncname, aststmt bindstruct)
-{
-	aststmt binder, wrapr;
-
-	/* _bindFunc_(void * __decl_data) */
-	binder = Return(NullExpr());
-	if (structdecl)
-		binder = Block3(ast_stmt_copy(structdecl),ast_stmt_copy(bindstruct),binder);
-	binder = FuncDef(
-	           Declspec(SPEC_void),
-	           Declarator(
-	             Pointer(),
-	             FuncDecl(
-	               IdentifierDecl(Symbol("_bindFunc_")),
-	               ParamDecl(
-	                 Declspec(SPEC_void),
-	                 Declarator(Pointer(), IdentifierDecl(declstructArg))
-	               )
-	             )
-	           ),
-	           NULL,
-	           Compound(binder)
-	         );
-
-	/* _kernelFunc_(void * __dev_data, void * __decl_data) */
-	wrapr = FuncCallStmt(IdentName(kfuncname),IdentName(WRAPPER_ARG_NAME));
-	wrapr = BlockList(wrapr, Return(NullExpr()));
-	if (structdecl)
-		wrapr = BlockList(/* _bindFunc_(__decl_data); */
-		          Expression(
-		            FunctionCall(IdentName("_bindFunc_"), IdentName("__decl_data"))
-		          ),
-		          wrapr
-		        );
-	wrapr = FuncDef(
-	          Declspec(SPEC_void),
-	          Declarator(
-	            Pointer(),
-	            FuncDecl(
-	              IdentifierDecl(Symbol("_kernelFunc_")),
-	              ParamList(
-	                ParamDecl(
-	                  Declspec(SPEC_void),
-	                  Declarator(
-	                    Pointer(), IdentifierDecl(Symbol(WRAPPER_ARG_NAME))
-	                  )
-	                ),
-	                ParamDecl(
-	                  Declspec(SPEC_void),
-	                  Declarator(Pointer(), IdentifierDecl(declstructArg))
-	                )
-	              )
-	            )
-	          ),
-	          NULL,
-	          Compound(wrapr)
-	        );
-
-	return ( BlockList(binder, wrapr) );
-}
-
-
-#define DEVSPECit(stmt,str) ast_declordef_addspec(stmt, Usertype(Symbol(str)))
-
-
-/* Wrapper for the actual _kernelFuncXX_(), specific to GPU devices
- * 
- * void * _kernelFunc_(void * __dev_data, void * __decl_data) {
- *   <body>              // Initialize struct and call actual _kernelFuncXX_() 
- * }
- */
-static 
-aststmt produce_gpu_wrapper(char *kfuncname, target_list_t t)
-{
-	astdecl dtmp;
-	aststmt wrapr;
-	
-	dtmp = ParamDecl(
-	         Speclist_right(
-	           Usertype(Symbol(DEVSPEC)), 
-	           Declspec(SPEC_void)
-	         ), 
-	         Declarator(Pointer(), IdentifierDecl(Symbol(WRAPPER_ARG_NAME)))
+	return Declaration(
+	         Declspec(SPEC_int),
+	         InitDecl(
+	           Declarator(NULL, IdentifierDecl(Symbol(currdevvarName))),
+	           /* If there is an if clause and it evaluates to false use host */
+	           (ifexpr) ?
+	             ConditionalExpr(
+	               Parenthesis(ifexpr),
+	               Parenthesis(deviceexpr),
+	               numConstant(HOSTDEV_ALIAS)
+	             ) :
+	             Parenthesis(deviceexpr)
+	         )
 	       );
-	if (t->gpu_wrapper_params)
-		dtmp = ParamList(dtmp, t->gpu_wrapper_params);
-
-	wrapr = FuncCallStmt(IdentName(kfuncname), t->emptyde ? NullExpr() :
-	                                    UOAddress(IdentName(DEVENV_STRUCT_NAME)));
-	/* Add #declare target variable bindings */
-	if (!set_isempty(declare_variables))
-		wrapr = BlockList(decltarg_gpu_kernel_varinits(), wrapr);
-	if (t->gpu_wrapper_body)
-		t->gpu_wrapper_body = BlockList(t->gpu_wrapper_body, wrapr);
-	else
-		t->gpu_wrapper_body = wrapr;
-	wrapr = FuncDef(
-	          Usertype(Symbol("__DEVKERN")), 
-	          Declarator(
-	            NULL, FuncDecl(IdentifierDecl(Symbol("_kernelFunc_")), dtmp)
-	          ),
-	          NULL,
-	          Compound(t->gpu_wrapper_body)
-	        );
-	return wrapr;
 }
-
-
-/**
- * Here we produce the kernel file for each target.
- * This is called from ompi.c AFTER all the transformations have finished,
- * i.e. after ast_xform(). Thus, all outlined functions have also been
- * transformed and placed in the AST. Also, all functions have been recorded
- * at the call graph module.
- */
-void produce_target_files()
-{
-	setelem(vars)  e;
-	setelem(cgfun) caf;
-	stentry        ste;
-	target_list_t  t;
-	FILE          *fp;
-	int            globalpos;
-	aststmt        declare_functions = NULL, /* Tree of declared functions code */
-	               sue = copy_sue_declarations(true), kstructinit = NULL,
-	               locals, tmp;
-
-	/* VVD - here check for decltarg_ids that have no prototype/definition */
-
-	/* First, for each kernel prepare #declare'd global variables 
-	 * and possibly bind non-#declared called functions.
-	 */
-	for (t = Targets; t; t = t->next)
-		analyze_pointerize_decltarg_varsfuncs(t->tree);
-
-	/* Empty the 'A' scratchpad */
-	A_str_truncate();
-
-	str_printf(strA(), KERNELHEADER);
-
-	/* If there are any global structs add them to the code */
-	if (sue)
-	{
-		ast_stmt_print(strA(), sue);
-		ast_stmt_free(sue);
-	}
-
-	/* Add any declared function prototypes */
-	if (declare_funcproto && !set_isempty(declare_funcproto))
-		for (e = declare_funcproto->first; e; e = e->next)
-		{
-			if (e->key == Symbol("devpart_med2dev_addr"))    /* Bad guy */
-				tmp = verbit("%s void *devpart_med2dev_addr(%s void *,unsigned long); ",
-				             DEVSPECQUAL, DEVSPEC);
-			else
-			{
-				tmp = xform_clone_funcdecl(e->key);
-				/* If it is an extern function and returns a pointer, add __DEVSPEC */
-				//if (func_returnspointer(tmp->u.declaration.decl))
-				//	DEVSPECit(tmp, DEVSPECQUAL);
-				//else
-					DEVSPECit(tmp, DEVQUAL);
-			}
-			ast_stmt_print(strA(), tmp);
-			ast_stmt_free(tmp);
-		};
-
-	/* Prepare code for declared variables in the wrapper function */
-	if (declvars_exist())
-	{
-		locals = decltarg_kernel_globals();
-		kstructinit = decltarg_kernel_struct_code();
-		ast_stmt_print(strA(), locals);
-	}
-
-	/* Remember the current position in the scratchpad */
-	globalpos = A_str_tell();
-
-	/* For each target in the 'Targets' list produce a kernel file */
-	while (Targets)
-	{
-		t = Targets;
-
-		if ((fp = fopen(t->kernelfile, "w")) == NULL) 
-		{
-			warning("[%s]: failed to create '%s'\n", __func__, t->kernelfile);
-			goto CONTINUELOOP;
-		}
-
-		/* Return the scratchpad to the position of the declared stuff */
-		A_str_seek(globalpos);
-
-		/* Find and include all called functions from this kernel.
-		 * Unfortunately, t->tree may not contain only the kernel function,
-		 * thus _kernelFuncXX_ is going to be included in the called function
-		 * list. We need to remove it by hand...
-		 * We need first to output the prototypes of any extern functions and 
-		 * then output the defined functions.
-		 */
-		for (caf = cg_find_called_funcs(t->tree)->first; caf; caf = caf->next)
-			if (caf->key != Symbol(t->functionName))
-			{
-				if ((ste = symtab_get(stab,caf->key,FUNCNAME)) == NULL)
-					continue;
-				/* Declare if not already declared */
-				if (ste->funcdef == NULL && !set_get(declare_funcproto, caf->key)) 
-				{
-					tmp = xform_clone_funcdecl(caf->key);
-					DEVSPECit(tmp, DEVQUAL);
-					ast_stmt_print(strA(), tmp);
-				}
-			};
-		for (caf = cg_find_called_funcs(t->tree)->first; caf; caf = caf->next)
-			if (caf->key != Symbol(t->functionName))
-			{
-				if ((ste = symtab_get(stab, caf->key, FUNCNAME)) == NULL) 
-					continue;
-				if (ste->funcdef)
-				{
-					/* Although the AST has been output, we cannot fiddle with the
-					 * function definition since it may be needed in multiple kernels.
-					 */
-					aststmt funccopy = ast_stmt_copy(ste->funcdef);
-					analyze_pointerize_decltarg_varsonly(funccopy);
-					DEVSPECit(funccopy, DEVQUAL);
-					ast_stmt_print(strA(), funccopy);
-					ast_free(funccopy);
-				}
-			};
-
-		/* Produce two wrapper versions: 
-		 * one for gpu devices (opencl/cuda) and one for all the other devices 
-		 */
-		t->tree = BlockList(t->tree,
-		                    verbit("#if !defined(__OMPI_CL_KERNEL__) && "
-		                           "!defined(__OMPI_CUDA_KERNEL__)"));
-		t->tree = BlockList(t->tree, 
-		                    produce_typical_wrapper(t->functionName, kstructinit));
-		t->tree = BlockList(t->tree, verbit("#else"));
-		t->tree = BlockList(t->tree, 
-		                    produce_gpu_wrapper(t->functionName, t));
-		t->tree = BlockList(t->tree, verbit("#endif"));
-
-		/* Add the new globals */
-		if (t->newglobals)
-		{
-			if (cppLineNo)
-				t->tree = Block4(
-				            verbit("# 1 \"%s-newglobals\"", filename),
-				            t->newglobals,
-				            verbit("# 1 \"%s\"", filename),
-				            t->tree
-				          );
-			else
-				t->tree = BlockList(t->newglobals, t->tree);
-		}
-
-		/* Comment @ top */
-		fprintf(fp, "%s\n", advert);
-
-		/* CARS comment comes next */
-		if (analyzeKernels && t->ts != NULL)
-		{
-			B_str_truncate();
-			str_printf(strB(), "/* $OMPi__CARS:\n");
-			cars_stringify_stats(strB(), t->ts);
-			str_printf(strB(), "*/");
-			fprintf(fp, "%s\n", B_str_string());
-		}
-
-		/* Print the target tree */
-		ast_stmt_print(strA(), t->tree);
-		fprintf(fp, "%s", A_str_string());
-		fclose(fp);
-
-		CONTINUELOOP:
-			/* Move to the next item in the 'Targets' list and free the current one */
-			Targets = Targets->next;
-			free(t->kernelfile);
-			free(t->functionName);
-			ast_stmt_free(t->tree);
-			free(t);
-	}
-
-	/* Free the statement blocks. It's not necessary since the compiler will
-	 * terminate shortly afterwards but better safe than sorry.
-	 */
-	if (declvars_exist())
-	{
-		ast_stmt_free(kstructinit);
-		ast_stmt_free(structdecl);
-		structdecl = NULL;
-	}
-}
-
 
 /**
  * Prepare the target task, if needed, based on OpenMP v45. This is needed
@@ -480,7 +109,6 @@ void produce_target_files()
  * @param usedvars  all used vars as calculated by the outline procedure
  * @
  */
-static
 bool targettask(aststmt *t, aststmt devicestm,
                 ompclause deps, bool nowait, set(vars) usedvars[])
 {
@@ -502,9 +130,9 @@ bool targettask(aststmt *t, aststmt devicestm,
 			de = BlockList(de, verbit("/* wait for target dependences */"));
 		else
 			de = verbit("/* wait for target dependences */");
-		de = BlockList(de, FuncCallStmt(IdentName("ort_taskwait"), numConstant(0)));
+		de = BlockList(de, FuncCallStmt("_ort_taskwait", ZeroExpr()));
 		if (devicestm)
-			ast_stmt_append(devicestm, de);
+			ast_stmt_in_place_append(devicestm, de);
 		*t = Compound(*t);
 		return false;         /* No further processing needed */
 	}
@@ -528,6 +156,8 @@ bool targettask(aststmt *t, aststmt devicestm,
 	*t = OmpStmt( OmpConstruct(DCTASK, OmpDirective(DCTASK,deps), Compound(*t)) );
 	return true;
 }
+
+
 
 
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
@@ -592,7 +222,7 @@ aststmt get_denv_var_decl(bool createNew)
 		                           Pointer(),
 		                           IdentifierDecl(Symbol("__ort_denv"))
 		                         ),
-		                         numConstant(0)
+		                         ZeroExpr()
 		                       )
 		                     );
 
@@ -615,27 +245,6 @@ aststmt get_denv_var_decl(bool createNew)
 }
 
 
-//int __ompi_devID = [(<deviceexpr>)|(<ifexpr>) ? (<deviceexpr>) : 0];
-static inline aststmt device_statement(astexpr ifexpr, astexpr deviceexpr)
-{
-	return Declaration(
-	         Declspec(SPEC_int),
-	         InitDecl(
-	           Declarator(NULL, IdentifierDecl(Symbol(currdevvarName))),
-	           /* If there is an if clause and it evaluates to false use
-	            * device 0 (host) */
-	           (ifexpr) ?
-	           ConditionalExpr(
-	             Parenthesis(ifexpr),
-	             Parenthesis(deviceexpr),
-	             numConstant(HOSTDEV_ID)
-	           ) :
-	           Parenthesis(deviceexpr)
-	         )
-	       );
-}
-
-
 /**
  * Generates the code for creating and destroying a device data environment.
  * It wraps statement t with mapping and unmpapping calls for normal and
@@ -646,41 +255,40 @@ static inline aststmt device_statement(astexpr ifexpr, astexpr deviceexpr)
  * @param implink   A set with implicitly used link variables
  * @param devexpr   A expression with the device id
  */
-static
 void create_devdata_env(aststmt *t, ompcon construct,
-         set(vars) *usedvars, set(vars) implink, astexpr devexpr)
+                        set(vars) *usedvars, set(vars) implink, astexpr devexpr)
 {
 	aststmt before, after, tmp;
 	int     nvars;
 
 	if (usedvars != NULL)  /* start VVD-new-{ */
 	{
-	/* (1) Map/unmap all vars (except link ones) */
-	if ((nvars = xm_usedvars_mappings(usedvars, &before, &after)) == 0)
-		ast_stmt_free(get_denv_var_decl(false)); /* no vars => no device data env */
-	else
-	{
-		/* Mark start/end of target data:
-		 * We replace the initializer of the __ort_denv variable that was stored in
-		 * get_denv_var_decl())
-		 *   0 -> ort_start_target_data(numberofvars, deviceexpr)
-		 */
-		tmp = get_denv_var_decl(false);           /* Get the variable declaration */
-		free(tmp->u.declaration.decl->u.expr);       /* Free the "numConstant(0)" */
-		tmp->u.declaration.decl->u.expr =                   /* Place the new call */
-			FunctionCall(
-				IdentName("ort_start_target_data"),
-				CommaList(numConstant(nvars),ast_expr_copy(devexpr))
-			);
-		before = (before) ? BlockList(tmp, before) : tmp;
+		/* (1) Map/unmap all vars (except link ones) */
+		if ((nvars = xm_usedvars_mappings(usedvars, &before, &after)) == 0)
+			ast_stmt_free(get_denv_var_decl(false)); /* no vars => no device data env */
+		else
+		{
+			/* Mark start/end of target data:
+			* We replace the initializer of the __ort_denv variable that was stored in
+			* get_denv_var_decl())
+			*   0 -> _ort_start_target_data(numberofvars, deviceexpr)
+			*/
+			tmp = get_denv_var_decl(false);           /* Get the variable declaration */
+			free(tmp->u.declaration.decl->u.expr);           /* Free the "ZeroExpr()" */
+			tmp->u.declaration.decl->u.expr =                   /* Place the new call */
+				FunctionCall(
+					IdentName("_ort_start_target_data"),
+					CommaList(numConstant(nvars),ast_expr_copy(devexpr))
+				);
+			before = (before) ? BlockList(tmp, before) : tmp;
 
-		//ort_end_target_data(__ort_denv);
-		tmp = FuncCallStmt(IdentName("ort_end_target_data"),IdentName("__ort_denv"));
-		after = (after) ? BlockList(after, tmp) : tmp;
+			//_ort_end_target_data(__ort_denv);
+			tmp = FuncCallStmt("_ort_end_target_data", IdentName("__ort_denv"));
+			after = (after) ? BlockList(after, tmp) : tmp;
 
-		*t = BlockList(before, *t);  /* Insert mappings */
-		*t = BlockList(*t , after);  /* Insert unmappings */
-	}
+			*t = BlockList(before, *t);  /* Insert mappings */
+			*t = BlockList(*t , after);  /* Insert unmappings */
+		}
 	}
 	
 	/* (2) Map/unmap link vars (if any) */
@@ -726,7 +334,7 @@ void use_device_pointers(aststmt *t, set(vars) ptrvars, astexpr devexpr)
 		udpdecl = InitDecl(                          /* Declare with initializer */
 		            udpdecl,
 		            FunctionCall(
-		              IdentName("ort_host2med_addr"),
+		              IdentName("_ort_host2med_addr"),
 		              Comma2(
 		                UOAddress( Identifier(v->key) ),
 		                ast_expr_copy(devexpr)
@@ -742,8 +350,21 @@ void use_device_pointers(aststmt *t, set(vars) ptrvars, astexpr devexpr)
 void xform_targetdata(aststmt *t)
 {
 	astexpr   deviceexpr = NULL, ifexpr = NULL;
-	aststmt   s = (*t)->u.omp->body, parent = (*t)->parent, tmp, v, devicestm;
+	aststmt   s, parent, tmp, v, devicestm;
 	ompclause c;
+	int       bak;
+
+	/* We store the scope level of the target data and use it later in
+	 * xform_ompcon_body -> declare_private_dataclause_vars to set
+	 * isindevenv
+	 */
+	bak = target_data_scope;  /* backup */
+	target_data_scope = stab->scopelevel;
+
+	xform_ompcon_body((*t)->u.omp);
+
+	s = (*t)->u.omp->body;
+	parent = (*t)->parent;
 
 	/* (1) Find used variables; add explicitly mapped declare-target link vars too
 	 */
@@ -751,11 +372,11 @@ void xform_targetdata(aststmt *t)
 
 	/* (2) Check for device and if clauses and keep a copy
 	 */
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCDEVICE)) != NULL)
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCDEVICE)) != NULL)
 		deviceexpr = ast_expr_copy(c->u.expr);
 	else
-		deviceexpr = numConstant(AUTODEV_ID);
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCIF)) != NULL)
+		deviceexpr = numConstant(DFLTDEV_ALIAS);
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCIF)) != NULL)
 		ifexpr = ast_expr_copy(c->u.expr);
 
 	/* (3) Store device id in a variable to avoid re-evaluating the expression
@@ -801,7 +422,7 @@ void xform_targetdata(aststmt *t)
 	{
 		xm_mup_xliset(mapvars, &maps, deviceexpr, xm_map_xlitem, UPDATE_NORMAL, 
 		           "/* map to */");
-		xm_mup_xliset(mapvars, &unmaps, deviceexpr, xm_unmap_xlitem, UPDATE_DISABLE, 
+		xm_mup_xliset(mapvars, &unmaps, deviceexpr, xm_unmap_xlitem, UPDATE_DISABLE,
 		           "/* unmap to */");
 		set_drain(mapvars);
 	}
@@ -862,14 +483,13 @@ void xform_targetdata(aststmt *t)
 	*t = BlockList(devicestm, *t);
 	*t = Compound(*t);   // Wrap with {} to place the new variables on a new scope
 	*t = BlockList(v, *t);  // Add the commented directive
+	(*t)->parent = parent;
 
-	/* (7) Parentize new statements
-	 */
-	ast_stmt_parent(parent, *t);
-
-	/* (8) Free the original deviceexpr since data_mem_operation creates copies.
+	/* (7) Free the original deviceexpr since data_mem_operation creates copies.
 	 */
 	ast_expr_free(deviceexpr);
+
+	target_data_scope = bak;  /* restore */
 }
 
 
@@ -896,11 +516,11 @@ void xform_targetenterdata(aststmt *t)
 	v = ompdir_commented((*t)->u.omp->directive);
 
 	/* (2) Check for device and if clauses and keep a copy */
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCDEVICE)) != NULL)
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCDEVICE)) != NULL)
 		deviceexpr = ast_expr_copy(c->u.expr);
 	else
-		deviceexpr = numConstant(AUTODEV_ID);
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCIF)) != NULL)
+		deviceexpr = numConstant(DFLTDEV_ALIAS);
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCIF)) != NULL)
 		ifexpr = ast_expr_copy(c->u.expr);
 	if (!xar_expr_is_constant(deviceexpr) || ifexpr)
 	{
@@ -909,7 +529,7 @@ void xform_targetenterdata(aststmt *t)
 		deviceexpr = IdentName(currdevvarName);
 	}
 	deps = xc_ompcon_get_every_clause((*t)->u.omp, OCDEPEND);
-	nowait = (xc_ompcon_get_unique_clause((*t)->u.omp, OCNOWAIT) != NULL);
+	nowait = (xc_ompcon_get_clause((*t)->u.omp, OCNOWAIT) != NULL);
 
 	/* (3) Create the code for the data environment	 */
 	xc_ompcon_get_xlitems((*t)->u.omp, OCMAP, OC_to, mapvars);
@@ -917,14 +537,14 @@ void xform_targetenterdata(aststmt *t)
 	{
 		xm_mup_xliset(mapvars, &xfers, deviceexpr, xm_map_xlitem, UPDATE_NORMAL, 
 		           "/* enter-to */");
-		set_drain(mapvars);
+		set_drain_eff(mapvars, _xlitemselemfree);
 	}
 	xc_ompcon_get_xlitems((*t)->u.omp, OCMAP, OC_alloc, mapvars);
 	if (!set_isempty(mapvars))
 	{
 		xm_mup_xliset(mapvars, &xfers, deviceexpr, xm_map_xlitem, UPDATE_DISABLE, 
 		           "/* enter-alloc */");
-		set_drain(mapvars);
+		set_drain_eff(mapvars, _xlitemselemfree);
 	}
 
 	/* (4) Replace */
@@ -939,11 +559,9 @@ void xform_targetenterdata(aststmt *t)
 		*t = BlockList(devicestm, *t);
 	*t = Compound(*t);
 	*t = BlockList(v, *t);  /* Add the commented directive */
+	(*t)->parent = parent;
 
-	/* (7) Parentize */
-	ast_stmt_parent(parent, *t);
-
-	/* (8) Possibly produce a task */
+	/* (7) Possibly produce a task */
 	if (xformtask)
 	{
 		taskopt_e bak = taskoptLevel;
@@ -971,11 +589,11 @@ void xform_targetexitdata(aststmt *t)
 	v = ompdir_commented((*t)->u.omp->directive);
 
 	/* (2) Check for device and if clauses and keep a copy */
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCDEVICE)) != NULL)
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCDEVICE)) != NULL)
 		deviceexpr = ast_expr_copy(c->u.expr);
 	else
-		deviceexpr = numConstant(AUTODEV_ID);
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCIF)) != NULL)
+		deviceexpr = numConstant(DFLTDEV_ALIAS);
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCIF)) != NULL)
 		ifexpr = ast_expr_copy(c->u.expr);
 	if (!xar_expr_is_constant(deviceexpr) || ifexpr)
 	{
@@ -984,7 +602,7 @@ void xform_targetexitdata(aststmt *t)
 		deviceexpr = IdentName(currdevvarName);
 	}
 	deps = xc_ompcon_get_every_clause((*t)->u.omp, OCDEPEND);
-	nowait = (xc_ompcon_get_unique_clause((*t)->u.omp, OCNOWAIT) != NULL);
+	nowait = (xc_ompcon_get_clause((*t)->u.omp, OCNOWAIT) != NULL);
 
 	/* (3) Create the code for the data environment	 */
 	xc_ompcon_get_xlitems((*t)->u.omp, OCMAP, OC_from, mapvars);
@@ -992,21 +610,21 @@ void xform_targetexitdata(aststmt *t)
 	{
 		xm_mup_xliset(mapvars, &xfers, deviceexpr, xm_unmap_xlitem, 
 		              UPDATE_NORMAL, "/* exit-from */");
-		set_drain(mapvars);
+		set_drain_eff(mapvars, _xlitemselemfree);
 	}
 	xc_ompcon_get_xlitems((*t)->u.omp, OCMAP, OC_release, mapvars);
 	if (!set_isempty(mapvars))
 	{
 		xm_mup_xliset(mapvars, &xfers, deviceexpr, xm_unmap_xlitem, 
 		              UPDATE_DISABLE, "/* exit-release */");
-		set_drain(mapvars);
+		set_drain_eff(mapvars, _xlitemselemfree);
 	}
 	xc_ompcon_get_xlitems((*t)->u.omp, OCMAP, OC_delete, mapvars);
 	if (!set_isempty(mapvars))
 	{
 		xm_mup_xliset(mapvars, &xfers, deviceexpr, xm_unmap_xlitem, 
 		              REFER_DELETE, "/* exit-delete */");
-		set_drain(mapvars);
+		set_drain_eff(mapvars, _xlitemselemfree);
 	}
 
 	/* (4) Replace */
@@ -1021,11 +639,9 @@ void xform_targetexitdata(aststmt *t)
 		*t = BlockList(devicestm, *t);
 	*t = Compound(*t);
 	*t = BlockList(v, *t);  /* Add the commented directive */
+	(*t)->parent = parent;
 
-	/* (7) Parentize */
-	ast_stmt_parent(parent, *t);
-
-	/* (8) Possibly produce a task */
+	/* (7) Possibly produce a task */
 	if (xformtask)
 	{
 		taskopt_e bak = taskoptLevel;
@@ -1046,10 +662,8 @@ void xform_targetexitdata(aststmt *t)
 
 char *currdevvarName = "__ompi_devID";
 
-#define FUNCALL3(f,p1,p2,p3) FuncCallStmt(IdentName(f),\
-	Comma3((p1), (p2), (p3)))
-#define FUNCALL4(f,p1,p2,p3,p4) FuncCallStmt(IdentName(f),\
-	Comma4((p1), (p2), (p3), (p4)))
+#define FUNCALL3(f,p1,p2,p3) FuncCallStmt(f, Comma3((p1), (p2), (p3)))
+#define FUNCALL4(f,p1,p2,p3,p4) FuncCallStmt(f,Comma4((p1), (p2), (p3), (p4)))
 
 
 /**
@@ -1110,22 +724,22 @@ void xform_targetupdate(aststmt *t)
 	
 	/* (1) Check for device and if clauses and keep a copy
 	 */
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCDEVICE)) != NULL)
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCDEVICE)) != NULL)
 		deviceexpr = ast_expr_copy(c->u.expr);
 	else
-		deviceexpr = numConstant(AUTODEV_ID);
+		deviceexpr = numConstant(DFLTDEV_ALIAS);
 	if (!xar_expr_is_constant(deviceexpr))
 	{
 		devicestm = device_statement(NULL, deviceexpr);
 		deviceexpr = IdentName(currdevvarName);
 	}
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCIF)) != NULL)
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCIF)) != NULL)
 		ifexpr = ast_expr_copy(c->u.expr);
 
 	/* (2) Get new (v45) clauses
 	 */
 	deps = xc_ompcon_get_every_clause((*t)->u.omp, OCDEPEND);
-	nowait = (xc_ompcon_get_unique_clause((*t)->u.omp, OCNOWAIT) != NULL);
+	nowait = (xc_ompcon_get_clause((*t)->u.omp, OCNOWAIT) != NULL);
 
 	/* (3) Get the items in to/from clauses
 	 */
@@ -1160,8 +774,8 @@ void xform_targetupdate(aststmt *t)
 
 	/* (6) Write function calls for transferring to/from the device
 	 */
-	update_set(to, &st, deviceexpr, "ort_write_var_dev", "/* to */");
-	update_set(from, &st, deviceexpr, "ort_read_var_dev", "/* from */");
+	update_set(to, &st, deviceexpr, "_ort_write_var_dev", "/* to */");
+	update_set(from, &st, deviceexpr, "_ort_read_var_dev", "/* from */");
 
 	/* (7) Comment the directive
 	 */
@@ -1183,12 +797,9 @@ void xform_targetupdate(aststmt *t)
 	if (ifexpr)                    /* Check if we have an if() clause */
 		st = If(ifexpr, st, NULL);
 	*t = BlockList(*t, st);
+	(*t)->parent = parent;
 
-	/* (10) Parentize new statements
-	 */
-	ast_stmt_parent(parent, *t);
-
-	/* (11) Possibly produce a task
+	/* (10) Possibly produce a task
 	 */
 	if (xformtask)
 	{
@@ -1215,14 +826,6 @@ void xform_targetupdate(aststmt *t)
  *      if false, scalars get passed directly within the struct (VVD)
  */
 const bool allvarsindevenv = true;
-
-/* Quick but ugly flag to remember whether there is a defaultmap clause
- * in the current #target construct (it works since no nesting is allowed for
- * target constructs.
- * The best would be to have all *implicit*() functions accept a second
- * argument
- */
-static bool hasdefaultmap = false;
 
 
 /**
@@ -1255,15 +858,19 @@ char *strdupquoted(char *s)
  * The rules of OpenMP 4.5 are obeyed.
  * @return The decided mapping attribute (i.e. the corresponding set to join).
  */
-static vartype_t xtarget_implicitDefault(setelem(vars) s)
+vartype_t xtarget_implicitDefault(setelem(vars) s, void *arg)
 {
 	stentry orig = symtab_get(stab, s->key, IDNAME);
-
-	if (orig->isindevenv == due2DECLTARG)
+	struct { bool hasdefaultmap; } *impdefargs = arg;
+	if (orig->isindevenv == due2DECLTARG || orig->isindevenv == due2INJNOMAP)
 		return DCT_IGNORE;
 	if (orig->isindevenv == due2TARGDATA)
 		return DCT_DDENV;
-	if (hasdefaultmap)
+	if (orig->ismapred)
+		return DCT_REDUCTION;
+	if (orig->isred)
+		return DCT_MAPTOFROM;
+	if (impdefargs->hasdefaultmap)
 		return DCT_MAPTOFROM;   /* all treated as map(tofrom:) */
 	if (orig->isarray)        /* arrays treated as tofrom */
 		return DCT_MAPTOFROM;
@@ -1301,8 +908,9 @@ void get_and_check_device_ptrs(ompcon t, set(vars) s)
 }
 
 
-/* Add argument to variadic call to ort_offload_kernel() */
-static void _add_ortarg(stentry e, void *arg)
+#if 0
+/* Add argument to variadic call to _ort_offload_kernel() */
+static void _add_ortarg(setelem(vars) s, stentry e, void *arg)
 {
 	astexpr arglist = (astexpr) arg;
 
@@ -1313,10 +921,12 @@ static void _add_ortarg(stentry e, void *arg)
 	                            targstruct_offsetname(e->key))
 	                 );
 }
+#endif
 
 
-/* Add argument to variadic call to ort_offload_kernel() - for firstprivates */
-static void _add_ortarg_fip(stentry e, void *arg)
+#if 0
+/* Add argument to variadic call to _ort_offload_kernel() - for firstprivates */
+static void _add_ortarg_fip(setelem(vars) s, stentry e, void *arg)
 {
 	astexpr arglist = (astexpr) arg;
 
@@ -1325,39 +935,568 @@ static void _add_ortarg_fip(stentry e, void *arg)
 	                   PtrField(IdentName(DEVENV_STRUCT_NAME), e->key)
 	                 );
 }
+#endif
+
+
+/* Add argument to the corresponding array passed to _ort_offload_kernel() */
+static void _add_ortarg_toargarray(setelem(vars) s, stentry e, void *arg)
+{
+	astexpr *arglist = (astexpr*) arg;
+	astexpr ptrfield = CastVoidStar(PtrField(IdentName(DEVENV_STRUCT_NAME), 
+	                                e->key));
+	astexpr ptroffset = CastVoidStar(PtrField(IdentName(DEVENV_STRUCT_NAME),
+	                                 targstruct_offsetname(e->key)));
+
+	*arglist = *arglist
+	           ? Comma3(*arglist, ptrfield, ptroffset) 
+	           : Comma2(ptrfield, ptroffset);
+}
+
+
+/* Add argument to the corresponding array passed to _ort_offload_kernel() 
+ * (firstprivates only)*/
+static void _add_ortarg_fip_toargarray(setelem(vars) s, stentry e, void *arg)
+{
+	astexpr *arglist = (astexpr*) arg;
+	astexpr ptrfield = CastVoidStar(
+	                     PtrField(IdentName(DEVENV_STRUCT_NAME), e->key)
+	                   );
+	*arglist = *arglist ? CommaList(*arglist, ptrfield) : ptrfield;
+}
+
+
+
+
+/* Add kernel wrapper struct field initializer (firstprivate) */
+static void _add_wrapr_initer_fip_structs(setelem(vars) s, stentry e, void *arg)
+{
+	aststmt *initer = (aststmt *) arg;
+
+	// _dev_data->var = ((origtypecase *) 
+	//     _dev_med2dev_addr(__dd_tmp->var, sizeof(*__dd_tmp->var)));
+	*initer =
+	  BlockList(
+	    *initer,      /* it is non-NULL for sure */
+	    AssignStmt(
+	      DotField(IdentName(DEVENV_STRUCT_NAME), e->key),
+	      add_cast(FunctionCall(
+			IdentName("_dev_med2dev_addr"), 
+		  	CommaList(
+				PtrField(IdentName("__dd_tmp"), e->key), 
+				s->value.clause != OCISDEVPTR ? 
+					Sizeof(DerefParen(PtrField(IdentName("__dd_tmp"), e->key)))
+					: ZeroExpr()
+			)
+		  ), e->spec, e->decl, s->value.clause != OCISDEVPTR)
+	    )
+	  );
+}
+
+
+/* Add kernel wrapper struct field initializer */
+static void _add_wrapr_initer_structs(setelem(vars) s, stentry e, void *arg)
+{
+	aststmt *initer = (aststmt *) arg;
+	
+	// _dev_data->var = ((origtypecase *) 
+	//     _dev_med2dev_addr(__dd_tmp->var, sizeof(*__dd_tmp->var))) 
+	//                                           - __dd_tmp->_var_offset;
+	*initer =
+	  Block3(
+	    *initer,      /* it is non-NULL for sure */
+	    AssignStmt(
+	      DotField(IdentName(DEVENV_STRUCT_NAME), e->key),
+	      add_cast(
+	        Parenthesis(
+	          BinaryOperator(BOP_sub,
+	            FunctionCall(
+	              IdentName("_dev_med2dev_addr"), 
+	              CommaList(
+	                PtrField(IdentName("__dd_tmp"), e->key), 
+	                Sizeof(DerefParen(PtrField(IdentName("__dd_tmp"), e->key)))
+	              )
+	            ),
+	            /* Actually all shared-address-space modules need 0 here... */
+	            xformingForHOST ?
+	              Parenthesis(ConditionalExpr(
+	                Call0_expr("omp_is_initial_device"), 
+	                ZeroExpr(), 
+	                PtrField(IdentName("__dd_tmp"), targstruct_offsetname(e->key))
+	              )) :
+	              PtrField(IdentName("__dd_tmp"), targstruct_offsetname(e->key))
+	          )
+	        ), 
+	        e->spec, e->decl, true
+	      )
+	    ),
+	    AssignStmt(
+	      DotField(IdentName(DEVENV_STRUCT_NAME), targstruct_offsetname(e->key)),
+	      PtrField(IdentName("__dd_tmp"), targstruct_offsetname(e->key))
+	    )
+	  );
+}
+
+
+/* Iterate over the kernel variables of the given set */
+static 
+void structvars_iter(set(vars) usedvars, 
+                     void (*func)(setelem(vars),stentry,void*), void *funcarg)
+{
+	setelem(vars) e;
+	stentry orig;
+	
+	for (e = usedvars->first; e; e = e->next)
+	{
+		orig = symtab_get(stab, e->key, IDNAME);
+		if (!allvarsindevenv && !orig->isindevenv)
+			continue;
+		(*func)(e, orig, funcarg);
+	}
+}
+
+
+static void gpuize_struct_fields(astdecl f)
+{
+	void (*adjust)(astdecl) = codetarg_get_adjuster(xformingFor, ADJ_DECLARATION);
+	if (f->type == DLIST)
+	{
+		gpuize_struct_fields(f->decl);
+		gpuize_struct_fields(f->u.next);
+	}
+	else
+	{
+		assert(f->type == DSTRUCTFIELD);
+		if (decl_ispointer(f) && adjust)
+			adjust(f);
+	}
+}
+
+
+/* 1) The first nfip fields are turned into pointers (first private vars)
+ * 2) All pointer fields get prepended by a DEVSPEC specifier
+ */
+aststmt gpuize_struct(aststmt s, int numfips)
+{
+	assert(s->type == DECLARATION);
+	assert(s->u.declaration.spec->type == SUE);
+	assert(s->u.declaration.spec->subtype == SPEC_struct);
+	gpuize_struct_fields(s->u.declaration.spec->u.decl);
+	return s;
+}
+
+
+static
+bool is_parallel(aststmt t)
+{
+	return (t->type == OMPSTMT) && 
+	       (t->u.omp->type == DCPARALLEL || 
+	        t->u.omp->type == DCPARFOR);
+}
+
+
+/* Creates a new tree out of a blocklist, breaking any declarations 
+ * with initializations into 2 statements: a declaration and an 
+ * initialization guarded by an if-master statement.
+ */
+void break_initdecl(aststmt *t, astexpr thrmaskexpr)
+{
+	aststmt st = *t, cur = NULL;
+	aststmt newtree = NULL, newdeclstmt, stmtcopy;
+	astdecl initdecl;
+	
+	while (st)
+	{
+		/* (1) Create a copy of the current statement */
+		cur = (st->type != STATEMENTLIST) ? st : st->u.next;
+		stmtcopy = ast_stmt_copy(cur);
+	
+		/* (2a) Current statement is a declaration with initialization,
+		 * break it into 2 statements: one declaration + initialization only
+		 * for the master thread.
+		 *   e.g. int x = 0; 
+		 * becomes:
+		 *   int x; 
+		 *   if (master) x = 0; */
+		if (cur->u.declaration.decl->type == DINIT)
+		{
+			newdeclstmt = stmtcopy;
+			initdecl = stmtcopy->u.declaration.decl->decl;
+			char *strdec;
+			if (initdecl->decl->type == DIDENT)
+			{
+				strdec = strdup(initdecl->decl->u.id->name);
+				newdeclstmt = BlockList(
+					Declaration(
+						ast_spec_copy(stmtcopy->u.declaration.spec),
+						initdecl
+					), 
+					If(
+						thrmaskexpr,
+						Expression(
+							Assignment(
+								IdentName(strdec), 
+								ASS_eq, 
+								stmtcopy->u.declaration.decl->u.expr
+							)
+						), 
+						NULL
+					)
+				);
+			}
+			newtree = newtree ? BlockList(newtree, newdeclstmt) : newdeclstmt;
+		}
+		/* (2b) Current statement is not a declaration with initialization:
+		 * just include the statement in the new tree */
+		else 
+			newtree = newtree ? BlockList(newtree, stmtcopy): stmtcopy;
+
+		st = st->body;
+	}
+
+	if (newtree)
+		*t = newtree;
+}
+
+/**
+ * Applies the master/worker scheme to a given statement.
+ * TODO: This should be generalized for GPUs
+ * 
+ * @param t The statement that the master/worker scheme will be applied to
+ */
+void masterworker_stmt(aststmt *t)
+{
+	aststmt preamble, mastertree, workertree;
+	if (t == NULL) return;
+
+	/* (1) Prepare the preamble (variable declarations) */
+	preamble = BlockList(
+		parse_transunit_string("int %s = _DEV_THREAD_ID;", MASTERWORKER_MYID),
+		parse_transunit_string("int %s = _DEV_NTHREADS;", MASTERWORKER_NTHR)
+ 	);
+
+	/* (2) Create the tree that contains code intended for execution by 
+	the master thread of the master warp */
+	mastertree = Compound(
+		Block5(
+			If(
+				UnaryOperator(UOP_lnot, 
+					FunctionCall(IdentName("_CUDA_DEV_IS_WARPMASTER"), 
+					IdentName(MASTERWORKER_MYID))
+				),
+				Return(
+					CastedExpr(
+						Casttypename(
+							Declspec(SPEC_void), 
+							AbstractDeclarator(Declspec(SPEC_star), NULL)
+						), 
+						Constant("0")
+					)
+				),
+				NULL
+			),
+			Expression(
+				FunctionCall(IdentName("_cuda_dev_init"), numConstant(0))
+			),
+			*t,
+			Expression(
+				FunctionCall(IdentName("_cuda_dev_exit_target_region"), NULL)
+			),
+			Expression(
+				FunctionCall(IdentName("_cuda_dev_finalize"), numConstant(0))
+			)
+		)
+	);
+	
+	/* (3) Create the tree that contains code intended for execution by 
+	the worker warps */
+	workertree = Expression(
+		FunctionCall(IdentName("_cuda_dev_worker_loop"), 
+		IdentName(MASTERWORKER_MYID))
+	);
+
+	/* (4) Construct the final tree that will replace the given statement */
+	*t = Compound(
+			BlockList(preamble,
+			  If(
+				FunctionCall(
+				  IdentName("_CUDA_DEV_IS_INMASTERWARP"), IdentName(MASTERWORKER_MYID)),
+					mastertree,
+					workertree
+			  )
+			)
+		);
+}
+
+#define IFMASTER_MYID "_im_myid"
+#define IFMASTER_NTHR "_im_nthr"
+
+/**
+ * Applies the if-master scheme to a given statement. It keeps the declarations 
+ * intact but wraps all other statements in if (id == 0) { ... }.
+ * It enables offloading when the body has the following form:
+ * 
+ * {
+ *   <statement-list>
+ *   #pragma omp parallel
+ *   {
+ *     ...
+ *   }
+ *   <statement-list>
+ * }
+ * 
+ * @param t            The statement that the if-master scheme will be applied to
+ * @param infunc       A flag that implies we are inside a function
+ * @param maskdeclstmt The thread mask initdecl statement
+ * @param syncfunc     The synchronization function name
+ */
+void ifmaster_stmt(aststmt *t, bool infunc, aststmt maskdeclstmt, char *syncfunc)
+{
+	set(cfg) all;
+	aststmt cur = NULL, st = NULL, gputree = NULL, parent = (*t)->parent;
+	aststmt ifstmt, preamble;
+	
+	if (*t == NULL) return;
+	
+	ifstmt = If(
+		BinaryOperator(BOP_eqeq, IdentName("_im_thrmask"), numConstant(1)),
+		Compound(NULL), 
+		NULL
+	);
+	
+	/* (1) Declare some auxiliary variables */
+	preamble = Block3(
+		parse_blocklist_string("int %s = omp_get_thread_num();", IFMASTER_MYID),
+		parse_blocklist_string("int %s = omp_get_num_threads();", IFMASTER_NTHR),
+		maskdeclstmt
+	);
+
+	/* (3) Linearize the body. If the statement is a compound, get 
+	 * the inner statement (body) */
+	ast_linearize((*t)->body);
+	if ((*t)->type == COMPOUND)
+	{
+		if ((*t)->body) *t = (*t)->body;
+		else return;
+	} 
+	
+	st = (*t);
+
+	/* (4) Create the control flow graph for the linearized statement */
+	all = cfg_create((*t), 2);
+
+	/* (5) Finally, apply the if-master scheme: 
+	 *   (a) All declarations w/ initializations get splitted into two separate
+	 *       statements. 
+	 *   (b) All statements except declarations and cut-node function calls are 
+	 *       guarded with an if-master statement.
+	 */
+	while (st)
+	{
+		cur = (st->type != STATEMENTLIST) ? st : st->u.next;
+		switch(cur->type)
+		{
+			case OMPSTMT:
+				if (!is_parallel(cur))
+					goto DEFAULT;
+				ompclause c = xc_ompcon_get_clause(cur->u.omp, OCNUMTHREADS);
+			case JUMP:
+			/* (5a): Break initializations from declarations, e.g.
+			* int x = 0; -> int x; if (master) x = 0;
+			*/
+			case DECLARATION:
+				HANDLEDECL:
+				if (cur->u.declaration.decl 
+					&& ((cur->u.declaration.decl->type == DLIST) 
+						|| (cur->u.declaration.decl->type == DINIT)))
+				{
+					aststmt pv = multi2single_stmt(cur->u.declaration.spec, 
+					                               cur->u.declaration.decl);
+					ast_linearize(pv);
+					break_initdecl(&pv, BinaryOperator(BOP_eqeq, IdentName("_im_thrmask"), numConstant(1)));
+					
+					gputree = (gputree) ? BlockList(gputree, pv) : ast_stmt_copy(pv);
+				}
+				else
+				{
+					gputree = (gputree) ? 
+						Block4(
+							gputree,
+							Expression(FunctionCall(IdentName(syncfunc), NULL)), 
+							is_parallel(cur) ? If(
+	  						   BinaryOperator(BOP_lt, 
+	  						     FunctionCall(IdentName("omp_get_thread_num"), NULL), 
+							     (c != NULL) ? c->u.expr : numConstant(DEVICETHREADS_FIXED)
+	  						   ),
+	  						   Compound(
+	  						     cur
+	  						   ),
+	  						   NULL
+	  						) : cur,
+							Expression(FunctionCall(IdentName(syncfunc), NULL))
+						) 
+						: Block3(
+							Expression(FunctionCall(IdentName(syncfunc), NULL)), 
+							is_parallel(cur) ? If(
+	  						   BinaryOperator(BOP_lt, 
+	  						     FunctionCall(IdentName("omp_get_thread_num"), NULL), 
+							     (c != NULL) ? c->u.expr : numConstant(DEVICETHREADS_FIXED)
+	  						   ),
+	  						   Compound(
+	  						     ast_stmt_copy(cur)
+	  						   ),
+	  						   NULL
+	  						) : ast_stmt_copy(cur),
+							Expression(FunctionCall(IdentName(syncfunc), NULL))
+						);
+				}
+				
+				/* Reset if statement */
+				ifstmt = If(
+					BinaryOperator(BOP_eqeq, IdentName("_im_thrmask"), numConstant(1)),
+					Compound(NULL), 
+					NULL
+				);
+				break;
+			/* (5b): Handle cut-node function calls */
+			case EXPRESSION:
+				if ((cur->u.expr && cur->u.expr->type == FUNCCALL) 
+					&& (cfg_is_stmt_cutnode(cur, all))
+					&& (set_get(defuncs, cur->u.expr->left->u.sym)))
+						goto HANDLEDECL;
+			/* (5c): Handle all other statements */
+			default:
+				DEFAULT:
+				/* Append statement to ifstmt */
+				if (ifstmt->body->body)
+					ifstmt->body->body = BlockList(ifstmt->body->body, cur);
+				else
+				{
+					/* First statement inside the if stmt;
+					 * append it to ifstmt and add ifstmt to the gpu tree. */
+					ifstmt->body->body = cur;
+					gputree = (gputree) ? 
+						BlockList(gputree, ifstmt) : ifstmt;
+				}
+				break;
+		}
+
+		/* We've reached to an end */
+		if (st->type != STATEMENTLIST) break;
+
+		/* Next statement */
+		st = st->body;
+	}
+	
+	CopyPosInfo(gputree, *t);
+	*t = Compound(BlockList(preamble, gputree));
+	(*t)->parent = parent;
+}
+
+
+static void prepare_default_argarray(set(vars) *usedvars, astexpr *commalist)
+{
+	/* declargs go first */
+	(*commalist) = decltarg_offload_arguments();
+	
+	structvars_iter(usedvars[DCT_BYVALUE],  _add_ortarg_fip_toargarray, commalist);
+	structvars_iter(usedvars[DCT_MAPALLOC], _add_ortarg_toargarray, commalist);
+	structvars_iter(usedvars[DCT_MAPTO],    _add_ortarg_toargarray, commalist);
+	structvars_iter(usedvars[DCT_MAPFROM],  _add_ortarg_toargarray, commalist);
+	structvars_iter(usedvars[DCT_MAPTOFROM],_add_ortarg_toargarray, commalist);
+	structvars_iter(usedvars[DCT_ZLAS],     _add_ortarg_toargarray, commalist);
+	structvars_iter(usedvars[DCT_DDENV],    _add_ortarg_toargarray, commalist);
+	structvars_iter(usedvars[DCT_REDUCTION],_add_ortarg_toargarray, commalist);
+}
+
+
+void prepare_structs_wrapperinits(set(vars) *usedvars, aststmt *inits)
+{
+	structvars_iter(usedvars[DCT_BYVALUE],   _add_wrapr_initer_fip_structs, inits);
+	structvars_iter(usedvars[DCT_MAPALLOC],  _add_wrapr_initer_structs, inits);
+	structvars_iter(usedvars[DCT_MAPTO],     _add_wrapr_initer_structs, inits);
+	structvars_iter(usedvars[DCT_MAPFROM],   _add_wrapr_initer_structs, inits);
+	structvars_iter(usedvars[DCT_MAPTOFROM], _add_wrapr_initer_structs, inits);
+	structvars_iter(usedvars[DCT_ZLAS],      _add_wrapr_initer_structs, inits);
+	structvars_iter(usedvars[DCT_DDENV],     _add_wrapr_initer_structs, inits);
+	structvars_iter(usedvars[DCT_REDUCTION], _add_wrapr_initer_structs, inits);
+}
+
+
+/* 
+ * Outputs the bindFunc funcdef:
+ *
+ * void * _bindFunc_(void * __decl_data) {
+ *   <bindcmds>          // bind declared variables
+ * }
+ */
+aststmt produce_bind_func(aststmt bindstruct)
+{
+	aststmt binder;
+
+	binder = Return(NullExpr());
+	if (structdecl)
+		binder = Block3(ast_stmt_copy(structdecl), ast_stmt_copy(bindstruct),binder);
+
+	/* void * _bindFunc_(void * __decl_data) */
+	binder = FuncDef(
+	           Declspec(SPEC_void),
+	           Declarator(
+	             Pointer(),
+	             FuncDecl(
+	               IdentifierDecl(Symbol("_bindFunc_")),
+	               ParamDecl(
+	                 Declspec(SPEC_void),
+	                 Declarator(Pointer(), IdentifierDecl(declstructArg))
+	               )
+	             )
+	           ),
+	           NULL,
+	           Compound(binder)
+	         );
+
+	return binder;
+}
 
 
 /* Add kernel wrapper parameter (no offset) for firstprivates */
-static void _add_wrapr_param_fip(stentry e, void *arg)
+static void _add_wrapr_param_fip_default(setelem(vars) s, stentry e, void *arg)
 {
 	struct { astdecl *params; set(vars) devptrs; } *fipparm = arg;
 	astdecl *params = fipparm->params, tmp;
+	void (*adjust)(astdecl) = codetarg_get_adjuster(xformingFor, ADJ_DECLARATION);
 
 	tmp = ParamDecl(
-	        Speclist_right(
-	          Usertype(Symbol(DEVSPEC)),
-	          ast_spec_copy_nosc(e->spec)
-	        ), 
+	        ast_spec_copy_nosc(e->spec), 
 	        set_get(fipparm->devptrs, e->key) ?
-	          ast_decl_copy(e->decl) :
-	          decl_topointer(ast_decl_copy(e->decl))
+	          xform_clone_declonly(e) :
+	          decl_topointer(xform_clone_declonly(e))
 	      );
+	if (adjust) 
+		adjust(tmp);
 	*params = *params ? ParamList(*params, tmp) : tmp;
 }
 
 
 /* Add kernel wrapper parameter and corresponding offset */
-static void _add_wrapr_param(stentry e, void *arg)
+static void _add_wrapr_param_default(setelem(vars) s, stentry e, void *arg)
 {
 	astdecl *params = (astdecl *) arg, tmp;
 
-	tmp = ParamDecl(
-	        Speclist_right(
-	          Usertype(Symbol(DEVSPEC)),
-	          ast_spec_copy_nosc(e->spec)
-	        ), 
-	        decl_topointer(ast_decl_copy(e->decl))
-	      );
+	void (*adjust)(astdecl) = codetarg_get_adjuster(xformingFor, ADJ_DECLARATION);
+
+	if (xformingFor == CODETARGID(opencl))
+		tmp = ParamDecl(
+		        ast_spec_copy_nosc(e->spec),
+		        decl_ispointer(e->decl) ? /* Hide double pointer from OpenCL */
+		        ast_decl_copy(e->decl) : decl_topointer(ast_decl_copy(e->decl))
+		      );
+	else
+		tmp = ParamDecl(
+		        ast_spec_copy_nosc(e->spec),
+		        decl_topointer(xform_clone_declonly(e))
+		      );
+	if (adjust) 
+		adjust(tmp);
 	*params = *params ? ParamList(*params, tmp) : tmp;
 	
 	tmp = ParamDecl(
@@ -1368,225 +1507,377 @@ static void _add_wrapr_param(stentry e, void *arg)
 }
 
 
-/* Add kernel wrapper struct field initializer */
-static void _add_wrapr_initer_fip(stentry e, void *arg)
+/* Add kernel wrapper struct field initializer (firstprivate) */
+static void _add_wrapr_initer_fip_default(setelem(vars) s, stentry e, void *arg)
 {
 	aststmt *initer = (aststmt *) arg;
 
+	// _dev_data->var = ((origtypecase *) _dev_med2dev_addr(struct->var, sizeof(*struct->var)));
 	*initer =
 	  BlockList(
 	    *initer,      /* it is non-NULL for sure */
 	    AssignStmt(
 	      DotField(IdentName(DEVENV_STRUCT_NAME), e->key),
-	      Identifier(e->key)
+	      add_cast(FunctionCall(
+			IdentName("_dev_med2dev_addr"), 
+		  	CommaList(
+				Identifier(e->key), 
+				s->value.clause != OCISDEVPTR ? 
+					Sizeof(DerefParen(Identifier(e->key)))
+					: ZeroExpr()
+			)
+		  ), e->spec, e->decl, s->value.clause != OCISDEVPTR)
 	    )
 	  );
 }
 
 
 /* Add kernel wrapper struct field initializer */
-static void _add_wrapr_initer(stentry e, void *arg)
+static void _add_wrapr_initer_default(setelem(vars) s, stentry e, void *arg)
 {
-	aststmt *initer = (aststmt *) arg;
+	struct { aststmt *initer; bool hasdeviceexpr; } *inparam = arg;
+	aststmt *initer = inparam->initer;
+	bool hasdeviceexpr = inparam->hasdeviceexpr;
+	bool plainpt = false;
+	
+	/*
+	 * If transforming for OpenCL code target, pointer-to-pointer variables
+	 * cause problem in kernel parameters and calls to _dev_med2dev_addr
+	 * which accepts plain pointer; so we must trick the OpenCL compiler
+	 * by declaring a plain pointer.
+	 */
+	if (xformingTarget && hasdeviceexpr && decl_ispointer(e->decl) && 
+	    xformingFor == CODETARGID(opencl))
+		plainpt = true;
 
+	// _dev_data->var = ((origtypecase *) 
+	//   _dev_med2dev_addr(struct->var,sizeof(*struct->var)))-struct->_var_offset;
 	*initer =
 	  Block3(
 	    *initer,      /* it is non-NULL for sure */
 	    AssignStmt(
 	      DotField(IdentName(DEVENV_STRUCT_NAME), e->key),
-	      Identifier(e->key)
+	      add_cast(
+	        Parenthesis(
+				BinaryOperator(BOP_sub,
+			      FunctionCall(
+	                IdentName("_dev_med2dev_addr"), 
+	                CommaList(
+	                  Identifier(e->key), 
+	                  Sizeof(plainpt ? Identifier(e->key) : 
+	                                   DerefParen(Identifier(e->key)))
+	                )
+	              ),
+				  Identifier(targstruct_offsetname(e->key))
+			    )
+			  ), 
+			e->spec, e->decl, !plainpt
+	      )
 	    ),
 	    AssignStmt(
-	      DotField(IdentName(DEVENV_STRUCT_NAME),targstruct_offsetname(e->key)),
+	      DotField(IdentName(DEVENV_STRUCT_NAME), targstruct_offsetname(e->key)),
 	      Identifier(targstruct_offsetname(e->key))
 	    )
 	  );
 }
 
 
-/* Iterate over the kernel variables of the given set */
-static 
-void gpu_structvars_iter(set(vars) usedvars, 
-                         void (*func)(stentry,void*), void *funcarg)
-{
-	setelem(vars) e;
-	stentry orig;
-	
-	for (e = usedvars->first; e; e = e->next)
-	{
-		orig = symtab_get(stab, e->key, IDNAME);
-		if (!allvarsindevenv && !orig->isindevenv)
-			continue;
-		(*func)(orig, funcarg);
-	}
-}
-
-
-static void gpuize_struct_fields(astdecl f)
-{
-	if (f->type == DLIST)
-	{
-		gpuize_struct_fields(f->decl);
-		gpuize_struct_fields(f->u.next);
-	}
-	else
-	{
-		assert(f->type == DSTRUCTFIELD);
-		if (decl_ispointer(f))
-			f->spec = Speclist_right(Usertype(Symbol(DEVSPEC)), f->spec);
-	}
-}
-
-
-/* 1) The first nfip fields are turned into pointers (first private vars)
- * 2) All pointer fields get prepended by a DEVSPEC specifier
- */
-static aststmt gpuize_struct(aststmt s, int numfips)
-{
-	int i=0;
-	
-	assert(s->type == DECLARATION);
-	assert(s->u.declaration.spec->type == SUE);
-	assert(s->u.declaration.spec->subtype == SPEC_struct);
-	gpuize_struct_fields(s->u.declaration.spec->u.decl);
-	return s;
-}
-
-
-static void prepare_gpu_ortargs(set(vars) *usedvars, astexpr commalist)
-{
-	commalist->right = Comma2(
-	                     commalist->right,   /* # firstprivate vars */
-	                     numConstant(set_size(usedvars[DCT_BYVALUE]))
-	                   );
-	gpu_structvars_iter(usedvars[DCT_BYVALUE],   _add_ortarg_fip, commalist);
-	gpu_structvars_iter(usedvars[DCT_MAPALLOC],  _add_ortarg, commalist);
-	gpu_structvars_iter(usedvars[DCT_MAPTO],     _add_ortarg, commalist);
-	gpu_structvars_iter(usedvars[DCT_MAPFROM],   _add_ortarg, commalist);
-	gpu_structvars_iter(usedvars[DCT_MAPTOFROM], _add_ortarg, commalist);
-	gpu_structvars_iter(usedvars[DCT_ZLAS],      _add_ortarg, commalist);
-	gpu_structvars_iter(usedvars[DCT_DDENV],     _add_ortarg, commalist);
-}
-
-
-static void prepare_gpu_wrapperparams(set(vars) *usedvars, astdecl *params,
+void prepare_default_wrapperparams(set(vars) *usedvars, astdecl *params,
                                       set(vars) devptrs)
 {
 	struct { astdecl *params; set(vars) devptrs; } fipparm = { params, devptrs };
-	gpu_structvars_iter(usedvars[DCT_BYVALUE],   _add_wrapr_param_fip, &fipparm);
-	gpu_structvars_iter(usedvars[DCT_MAPALLOC],  _add_wrapr_param, params);
-	gpu_structvars_iter(usedvars[DCT_MAPTO],     _add_wrapr_param, params);
-	gpu_structvars_iter(usedvars[DCT_MAPFROM],   _add_wrapr_param, params);
-	gpu_structvars_iter(usedvars[DCT_MAPTOFROM], _add_wrapr_param, params);
-	gpu_structvars_iter(usedvars[DCT_ZLAS],      _add_wrapr_param, params);
-	gpu_structvars_iter(usedvars[DCT_DDENV],     _add_wrapr_param, params);
+	structvars_iter(usedvars[DCT_BYVALUE],   _add_wrapr_param_fip_default, &fipparm);
+	structvars_iter(usedvars[DCT_MAPALLOC],  _add_wrapr_param_default, params);
+	structvars_iter(usedvars[DCT_MAPTO],     _add_wrapr_param_default, params);
+	structvars_iter(usedvars[DCT_MAPFROM],   _add_wrapr_param_default, params);
+	structvars_iter(usedvars[DCT_MAPTOFROM], _add_wrapr_param_default, params);
+	structvars_iter(usedvars[DCT_ZLAS],      _add_wrapr_param_default, params);
+	structvars_iter(usedvars[DCT_DDENV],     _add_wrapr_param_default, params);
+	structvars_iter(usedvars[DCT_REDUCTION], _add_wrapr_param_default, params);
 }
 
 
-static void prepare_gpu_wrapperinits(set(vars) *usedvars, aststmt *inits)
+void prepare_default_wrapperinits(set(vars) *usedvars, aststmt *inits, bool hasdeviceexpr)
 {
-	gpu_structvars_iter(usedvars[DCT_BYVALUE],   _add_wrapr_initer_fip, inits);
-	gpu_structvars_iter(usedvars[DCT_MAPALLOC],  _add_wrapr_initer, inits);
-	gpu_structvars_iter(usedvars[DCT_MAPTO],     _add_wrapr_initer, inits);
-	gpu_structvars_iter(usedvars[DCT_MAPFROM],   _add_wrapr_initer, inits);
-	gpu_structvars_iter(usedvars[DCT_MAPTOFROM], _add_wrapr_initer, inits);
-	gpu_structvars_iter(usedvars[DCT_ZLAS],      _add_wrapr_initer, inits);
-	gpu_structvars_iter(usedvars[DCT_DDENV],     _add_wrapr_initer, inits);
+	struct { aststmt *params; bool hasdeviceexpr; } parm = {inits,hasdeviceexpr};
+	structvars_iter(usedvars[DCT_BYVALUE],   _add_wrapr_initer_fip_default, inits);
+	structvars_iter(usedvars[DCT_MAPALLOC],  _add_wrapr_initer_default, &parm);
+	structvars_iter(usedvars[DCT_MAPTO],     _add_wrapr_initer_default, &parm);
+	structvars_iter(usedvars[DCT_MAPFROM],   _add_wrapr_initer_default, &parm);
+	structvars_iter(usedvars[DCT_MAPTOFROM], _add_wrapr_initer_default, &parm);
+	structvars_iter(usedvars[DCT_ZLAS],      _add_wrapr_initer_default, &parm);
+	structvars_iter(usedvars[DCT_DDENV],     _add_wrapr_initer_default, &parm);
+	structvars_iter(usedvars[DCT_REDUCTION], _add_wrapr_initer_default, &parm);
 }
 
 
-static 
-void prepare_gpu_wrapper(astexpr commalist, set(vars) *usedvars, 
-       aststmt rep_struct, char *structType, set(vars) devptrs, target_list_t t)
+static void _produce_offloadargs_array(astexpr commalist, outcome_t oc)
 {
-	if (rep_struct)
-	{
-		t->gpu_wrapper_body = gpuize_struct(ast_copy(rep_struct), 
-		                                    set_size(usedvars[DCT_BYVALUE]));
-		/* Not a pointer */
-		ast_spec_free(t->gpu_wrapper_body->u.declaration.decl->spec);
-		t->gpu_wrapper_body->u.declaration.decl->spec = NULL;
-	}
+	aststmt argarray_declstmt = NULL, numargs_declstmt = NULL;
+	astexpr arglist = NULL, numarglist = NULL;
+	int nmappedargs = 0;
+
+	/* # args = arguments + offsets */
+	nmappedargs = 2*( set_size(oc.usedvars[DCT_MAPFROM]) + set_size(oc.usedvars[DCT_MAPALLOC])
+	                + set_size(oc.usedvars[DCT_MAPTO])   + set_size(oc.usedvars[DCT_MAPTOFROM])
+	                + set_size(oc.usedvars[DCT_ZLAS])    + set_size(oc.usedvars[DCT_DDENV])
+	                + set_size(oc.usedvars[DCT_REDUCTION]) );
+
+	prepare_default_argarray(oc.usedvars, &arglist);
+
+	numarglist = Comma3(
+			decltarg_num_offload_arguments(),
+			numConstant(set_size(oc.usedvars[DCT_BYVALUE])),
+			numConstant(nmappedargs)
+		);
+				
+	/* Add a null to mark the end of the argument table */
+	if (!arglist)
+		arglist = NullExpr();
+	
+	/* int * __numargs__[3] = { ndeclargs, nfipargs, nmappedargs }; */
+	numargs_declstmt = BlockList(
+		verbit("/* #declared, #fip, #mapped */"), 
+		Declaration(
+			Declspec(SPEC_int), 
+			InitDecl(
+				Declarator(NULL,
+					ArrayDecl(IdentifierDecl(Symbol("__numargs__")), NULL, numConstant(3))
+				), 
+				BracedInitializer(numarglist)
+			)
+		)
+	);
+	
+	/* void * __args__[] = { arg1, arg2, ... }; */
+	argarray_declstmt = Declaration(
+		Declspec(SPEC_void), 
+		InitDecl(
+			Declarator(Declspec(SPEC_star), 
+				ArrayDecl(IdentifierDecl(Symbol("__args__")), NULL, NULL)
+			), 
+			BracedInitializer(arglist)
+		));
+
+	assert(commalist != NULL);
+
+	commalist->right = commalist->right 
+		? Comma3(commalist->right, IdentName("__numargs__"), IdentName("__args__"))
+		: Comma2(IdentName("__numargs__"), IdentName("__args__"));
+
+	if (oc.repl_befcall)
+		ast_stmt_in_place_append(oc.repl_befcall, numargs_declstmt);
 	else
-		t->gpu_wrapper_body = verbit("/* no struct */");
-	t->gpu_wrapper_params = NULL;
-	t->emptyde = (rep_struct == NULL);
-
-	commalist->right = CommaList(commalist->right, decltarg_offload_arguments());
+		ast_stmt_in_place_prepend(oc.repl_funcall, numargs_declstmt);
 	
-	prepare_gpu_ortargs(usedvars, commalist);
-	prepare_gpu_wrapperparams(usedvars, &t->gpu_wrapper_params, devptrs);
-	prepare_gpu_wrapperinits(usedvars, &t->gpu_wrapper_body);
-	
-	/* Pass #declare variable pointers as wrapper params */
-	if (!set_isempty(declare_variables))
-	{
-		if (t->gpu_wrapper_params)
-			t->gpu_wrapper_params = ParamList(decltarg_gpu_kernel_parameters(), 
-			                                  t->gpu_wrapper_params);
-		else
-			t->gpu_wrapper_params = decltarg_gpu_kernel_parameters();
-	}
-	
-	/* Pass a null to mark the end of the variable list */
-	commalist->right = CommaList(commalist->right, NullExpr());
+	if (oc.repl_befcall)
+		ast_stmt_in_place_append(oc.repl_befcall, argarray_declstmt);
+	else
+		ast_stmt_in_place_prepend(oc.repl_funcall, argarray_declstmt);
 }
 
 
-void xform_target(aststmt *t, targstats_t *ts)
+/* 
+ * Handles target AND target parallel (for) regions that get
+ * split.
+ */
+void xform_target(aststmt *t)
+{
+	astexpr targetparams, optthreads;
+
+	int savecpl = cur_parallel_line;
+	int savectgl = cur_taskgroup_line;
+	cur_parallel_line = cur_taskgroup_line = 0;	
+
+	/* (1) Find all the other offloading parameters */
+	targetparams = xc_ompcon_search_offload_params((*(t))->u.omp);
+	optthreads = targetparams->right->left;
+
+	TARGET_PROLOGUE(t);
+
+	/* (2) Optimal # threads could not be found previously,
+	* due to absence of combined parallel regions. This time, check if
+	* any non-combined parallel region exists. If yes, use a fixed value; this 
+	* could be also passed as "-2" to the runtime.
+	* If not, this is a target region either with no parallel regions,
+	* or with calls to functions that include parallel regions (currently not
+	* supported)
+	*/
+	if (optthreads == NULL)
+		optthreads = (XFORM_CURR_DIRECTIVE->nparallel > 0) ? 
+			numConstant(DEVICETHREADS_FIXED) : ZeroExpr();
+
+	/* (3) Add optthreads to the target parameters */
+	targetparams->right->left = optthreads;
+	omp_target(t, ts, targetparams);
+
+	cur_parallel_line = savecpl;
+	cur_taskgroup_line = savectgl;
+}
+
+
+/* 
+ * WARNING:
+ * Never called if using SPLITONLY policy for target parallel;
+ * see xform_target().
+ */
+void xform_targetparallel(aststmt *t)
+{
+	ccc_try_splitting(t);
+	xform_target(t);
+}
+
+
+/* 
+ * WARNING:
+ * Never called if using SPLITONLY policy for target parallel;
+ * see xform_target().
+ */
+void xform_targparfor(aststmt *t)
+{
+	astexpr targetparams, optthreads;
+
+	/* (1) Find all the other offloading parameters */
+	targetparams = xc_ompcon_search_offload_params((*(t))->u.omp);
+	optthreads = targetparams->right->left;
+
+	TARGET_PROLOGUE(t);
+
+	/* (2) Optimal # threads could not be found previously,
+	* due to absence of combined parallel regions. This time, check if
+	* any non-combined parallel region exists. If yes, use a fixed value; 
+	* this could be also passed as "-2" to the runtime. If not, this is a 
+	* target region either with no parallel regions, or with calls to 
+	* functions that include parallel regions (currently not supported)
+	*/
+	if (optthreads == NULL)
+		optthreads = (XFORM_CURR_DIRECTIVE->nparallel > 0) ? 
+			numConstant(DEVICETHREADS_FIXED) : ZeroExpr();
+
+	if (ts != NULL)
+		ts->mtr[CARS_nparallel] = ts->mtr[CARS_nfor] = 1;
+
+	/* (3) Replace with new #opt threads */
+	targetparams->right->left = optthreads;
+	
+	omp_target(t, ts, targetparams);
+}
+
+
+/*
+ * Creates a statement with declarations of team and thread dimensions
+ */
+aststmt create_offload_dimensions_stmt(void)
+{
+	needKernDimsEnc = true;
+	aststmt teamdimsinitdecl = clexpr_var_initdecl(CLV_TEAMDIMS_LIST),
+	        threaddimsinitdecl = clexpr_var_initdecl(CLV_THREADDIMS_LIST);
+	aststmt decl = BlockList(
+		teamdimsinitdecl 
+		    ? teamdimsinitdecl 
+			: Declaration(
+	            Usertype(Symbol("unsigned long long")), 
+	            InitDecl(
+	              Declarator(NULL, IdentifierDecl(Symbol(clexpr_var_name(CLV_TEAMDIMS_LIST)))), 
+	              numConstant(DEVICETEAMS_SINGLE)
+	            )
+	          ),
+		threaddimsinitdecl 
+		    ? threaddimsinitdecl 
+			: Declaration(
+	            Usertype(Symbol("unsigned long long")), 
+	            InitDecl(
+	              Declarator(NULL, IdentifierDecl(Symbol(clexpr_var_name(CLV_THREADDIMS_LIST)))), 
+	              numConstant(DEVICETHREADS_SINGLE)
+	            )
+	          )
+	);
+	return decl;
+}
+
+
+/* Produces an expression that calls the outlined function */
+static astexpr offload_callsite_xtraargs;
+astexpr offload_callsite_expr(symbol func, astexpr funcargs)
+{
+	str wrapr = Str(func->name);
+	str_printf(wrapr, "wrapper_host_"); /* small hack */
+
+	/* Add the extra parameters */
+	funcargs = funcargs ? CommaList(funcargs, offload_callsite_xtraargs) : 
+	                      offload_callsite_xtraargs;
+
+	return Assignment(
+	         IdentName("__offres"), ASS_eq,   /* get the result */
+	         FunctionCall(
+	           IdentName("_ort_offload_kernel"),
+	           CommaList(Identifier(Symbol(str_string(wrapr))), funcargs)
+	         )
+	       );
+}
+
+
+/* Take the replacement code and wrap it (in place) in a smart loop that 
+ * repeats the offload onto the host device if the original device failed to 
+ * execute the kernel.
+ *   int __offerr;
+ *   do {
+ *     <body>   // we assume _offerr gets the offload call return value
+ *   } while (__offerr && _ort_check_reoffload(&__ompi_devID));
+ */
+
+static void _make_it_fallback_to_hostdev(aststmt body)
+{
+	symbol offres = Symbol("__offres");
+	
+	ast_stmt_in_place_replace(body,
+	                          Do(
+	                            Compound(ast_stmt_in_place_migrate(body)),
+	                            BinaryOperator(BOP_land,
+	                              Identifier(offres),
+	                              Call_expr("_ort_check_reoffload", 
+	                                        UOAddress(IdentName(currdevvarName)))
+	                            )
+	                          ), 
+	                          true);
+	ast_stmt_in_place_prepend(body, Declaration(
+	                                  Declspec(SPEC_int),
+	                                  Declarator(NULL, IdentifierDecl(offres))));
+}
+
+
+void omp_target(aststmt *t, targstats_t *ts, astexpr params)
 {
 	astexpr    deviceexpr = NULL, ifexpr = NULL;
-	aststmt    devicestm = NULL, *producedc, repstruct_pin, parent = (*t)->parent;
+	aststmt    devicestm = NULL, *producedc, repstruct_pin, parent = (*t)->parent,
+	           kernel_dims_decl, currfunc = ast_get_enclosing_function(*t);
 	ompclause  c, deps;
+	ompcon     ompc = (*t)->u.omp;
 	outcome_t  oc;
-	char      *basename;
 	bool       nowait = false, xformtask = false;
-	target_list_t newtarget;
-	set(vars)  devptrs = set_new(vars);
-	setelem(cgfun) caf;
-	stentry    e;
+	kernel_t  *kernel = xformingForHOST ? 
+	                         codetargs_get_kernel(ompc) :
+	                         codetargs_get_kernel_from_copy(ompc, xformingFor);
+	bool hasdefaultmap = 
+		(xc_ompcon_get_clause((*t)->u.omp, OCDEFAULTMAP) != NULL);;
+	struct { bool hasdefaultmap; } impdefargs = { hasdefaultmap };
+
+	assert(kernel != NULL);
 
 	/* 1) Preparations
 	 */
-	newtarget = (target_list_t) smalloc(sizeof(struct target_list_));
-	newtarget->kernelfile = (char *) smalloc((strlen(filename)+7) * sizeof(char));
-	snprintf(newtarget->kernelfile, (strlen(filename) + 5), "%.*s_d%02d",
-	         (int)(strlen(filename) - 3), filename, targetnum);
-	A_str_truncate();
-	str_printf(strA(), "\"%s\"", newtarget->kernelfile);
-	basename = strdupquoted(newtarget->kernelfile);
-	strcat(newtarget->kernelfile, ".c");
-	newtarget->ts = ts;                      /* For CARS */
-	newtarget->calledfuncs = set_new(cgfun);
+	kernel->ts = ts;
 
-	/* Mark and store all the called functions.
-	 * Notice that if e.g. the kernel has a #parallel or #task, then the outlined 
-	 * function is not directly called from the kernel and thus it is not inclued
-	 * here. However, it was included in the global symbol table by outline.c
-	 */
-	for (caf = cg_find_called_funcs(*t)->first; caf != NULL; caf = caf->next)
-	{
-		decltarg_add_calledfunc(caf->key);
-		if ((e = symtab_get(stab, caf->key, FUNCNAME)) != NULL)
-		{
-			decltarg_bind_id(e);   /* Do it now in case it was previously analyzed */
-			set_put(newtarget->calledfuncs, caf->key);
-		}
-	}
-	
 	/* 2) Check for device, if and other clauses
 	 */
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCDEVICE)) != NULL)
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCDEVICE)) != NULL)
 		deviceexpr = ast_expr_copy(c->u.expr);
 	else
-		deviceexpr = numConstant(AUTODEV_ID);
-	if ((c = xc_ompcon_get_unique_clause((*t)->u.omp, OCIF)) != NULL)
+		deviceexpr = numConstant(DFLTDEV_ALIAS);
+	if ((c = xc_ompcon_get_clause((*t)->u.omp, OCIF)) != NULL)
 		ifexpr = ast_expr_copy(c->u.expr);
-	hasdefaultmap =
-		(xc_ompcon_get_unique_clause((*t)->u.omp, OCDEFAULTMAP) != NULL);
 	deps = xc_ompcon_get_every_clause((*t)->u.omp, OCDEPEND);
-	nowait = (xc_ompcon_get_unique_clause((*t)->u.omp, OCNOWAIT) != NULL);
-	get_and_check_device_ptrs((*t)->u.omp, devptrs);
+	nowait = (xc_ompcon_get_clause((*t)->u.omp, OCNOWAIT) != NULL);
 
 	/* 3) Store device id in a variable to avoid re-evaluating the expression
 	 */
@@ -1595,32 +1886,51 @@ void xform_target(aststmt *t, targstats_t *ts)
 
 	/* 4) Outline
 	 */
-	static outpars_t op =
+	static outline_opts_t op =
 	{
-		true,                    // structbased
-		"test",                  //+functionName
-		"ort_offload_kernel",    // functionCall
-		NULL,                    //+extraParameters
-		BYVAL_bycopy,            // byvalue_type (by copy)
-		true,                    // global_byref_in_struct
-		"__dev_struct",          // structType
-		DEVENV_STRUCT_NAME,      // structName
-		NULL,                    // structInitializer
-		xtarget_implicitDefault, // implicitDefault function
-		NULL,                    //+deviceexpr
-		true,                    // addComment
-		NULL                     // thestmt
+		/* structbased             */  true,                   
+		/* functionName            */  "test",                 
+		/* functionCall  (func)    */  offload_callsite_expr,  
+		/* byvalue_type            */  BYVAL_bycopy,           
+		/* byref_type              */  BYREF_pointer,          
+		/* byref_copyptr (2 funcs) */  NULL, NULL,             
+		/* global_byref_in_struct  */  true,                   
+		/* structName              */  "__dev_struct",         
+		/* structVariable          */  DEVENV_STRUCT_NAME,     
+		/* structInitializer       */  NULL,                   
+		/* implicitDefault (func)  */  xtarget_implicitDefault,
+		/* implicitDefault (args)  */  NULL,
+		/* deviceexpr              */  NULL,                   
+		/* addComment              */  true,                   
+		/* thestmt                 */  NULL,
+		/* userType                */  NULL,
+		/* usePointers             */  true,
+		/* makeReplCode            */  true,
+		/* makeWrapper             */  true,
+		/* wrapperType             */  WRAPPER_structs
 	};
-	sprintf(op.functionName, "_kernelFunc%d_", targetnum++);
 
-	/* The NULL is replaced later with the declared variables struct */
-	newtarget->decl_struct = NullExpr();
+	sprintf(op.functionName, "_kernelFunc%d_", kernel->kid);
+	op.implicitDefault_args = &impdefargs;
 
-	//(void *) 0, "<kernelfilename>", <deviceexpr>
-	op.extraParameters = Comma3(newtarget->decl_struct,
-	                            IdentName(A_str_string()),
-	                            deviceexpr);
-	//(struct __dev_struct *) ort_devdata_alloc(sizeof(struct __dev_struct), <deviceexpr>)
+	/* The NULL is replaced later with the declared variables struct;
+	 * unfortunately, we cannot do this here since declvars may appear
+	 * only after called user functions get transformed.
+	 */
+	if (xformingForHOST)
+		kernel->decl_struct = NullExpr();
+
+	// decl_struct, <numteamsmin>, <numteamsmax>, <numthreads>, 
+	// __teamdims__, __thrdims__, "<kernelfilename>", <deviceexpr>
+	offload_callsite_xtraargs = Comma4(
+			kernel->decl_struct,     
+			params,
+			IdentName(
+				strdupquoted(str_string(kernel->kfilename[xformingFor]))
+			),
+			deviceexpr
+		);
+	//(struct __dev_struct *) _ort_devdata_alloc(sizeof(struct __dev_struct), <deviceexpr>)
 	op.structInitializer =
 	  CastedExpr(
 	    Casttypename(
@@ -1628,7 +1938,7 @@ void xform_target(aststmt *t, targstats_t *ts)
 	      AbstractDeclarator(Pointer(), NULL)
 	    ),
 	    FunctionCall(
-	      IdentName("ort_devdata_alloc"),
+	      IdentName("_ort_devdata_alloc"),
 	      CommaList(
 	        Sizeoftype(
 	          Casttypename(
@@ -1644,6 +1954,13 @@ void xform_target(aststmt *t, targstats_t *ts)
 	op.thestmt = *t;
 	oc = outline_OpenMP(t, op);
 
+	kernel_dims_decl = create_offload_dimensions_stmt();
+
+	if (oc.repl_befcall)
+		ast_stmt_in_place_append(oc.repl_befcall, kernel_dims_decl);
+	else
+		ast_stmt_in_place_prepend(oc.repl_funcall, kernel_dims_decl);
+
 	if (oc.func_struct)
 		gpuize_struct(oc.func_struct, set_size(oc.usedvars[DCT_BYVALUE]));
 	
@@ -1651,10 +1968,10 @@ void xform_target(aststmt *t, targstats_t *ts)
 	 *   -- do the same for the decldata struct (VVD)
 	 */
 	if (oc.func_struct)
-		//ort_devdata_free(DEVENV_STRUCT_NAME, <deviceexpr>);
-		ast_stmt_append(oc.repl_aftcall ? oc.repl_aftcall : oc.repl_funcall,
+		//_ort_devdata_free(DEVENV_STRUCT_NAME, <deviceexpr>);
+		ast_stmt_in_place_append(oc.repl_aftcall ? oc.repl_aftcall : oc.repl_funcall,
 		                 FuncCallStmt(
-		                   IdentName("ort_devdata_free"),
+		                   "_ort_devdata_free",
 		                   CommaList(
 		                     IdentName(op.structName),
 		                     ast_expr_copy(deviceexpr)
@@ -1662,10 +1979,10 @@ void xform_target(aststmt *t, targstats_t *ts)
 		                 )
 		                );
 	if (declvars_exist())
-		//ort_devdata_free(_decl_data, <deviceexpr>);
-		ast_stmt_append(oc.repl_aftcall ? oc.repl_aftcall : oc.repl_funcall,
+		//_ort_decldata_free(_decl_data, <deviceexpr>);
+		ast_stmt_in_place_append(oc.repl_aftcall ? oc.repl_aftcall : oc.repl_funcall,
 		                 FuncCallStmt(
-		                   IdentName("ort_devdata_free"),
+		                   "_ort_decldata_free",
 		                   CommaList(
 		                     Identifier(declstructVar),
 		                     ast_expr_copy(deviceexpr)
@@ -1679,14 +1996,14 @@ void xform_target(aststmt *t, targstats_t *ts)
 
 	/* When there is no _dev_data struct, we need to remember where the
 	 * offload statment is located so as to insert (possibly) the _decl_data
-	 * struct just before it; in fact because produce_decl_var_code()
+	 * struct just before it; in fact because xkn_produce_decl_var_code()
 	 * places it right *after* rep_struct, we must actualy remember the
 	 * statement right before the offload. Thus, when no _dev_data exists,
 	 * we add an artificial comment to use as the spot after which the
-	 * _decl_data struct will be placed, if neeed.
+	 * _decl_data struct will be placed, if needed.
 	 */
 	if (!oc.repl_struct)
-		ast_stmt_prepend(*producedc, repstruct_pin = verbit("/* no_data_denv */"));
+		ast_stmt_in_place_prepend(*producedc, repstruct_pin = verbit("/* no_data_denv */"));
 	else
 		repstruct_pin = oc.repl_struct;
 
@@ -1699,50 +2016,68 @@ void xform_target(aststmt *t, targstats_t *ts)
 	create_devdata_env(producedc, op.thestmt->u.omp,
 	                   oc.usedvars, oc.usedvars[DCT_IGNORE], deviceexpr);
 
-	prepare_gpu_wrapper(op.extraParameters, oc.usedvars, oc.repl_struct,
-	                    op.structType, devptrs, newtarget);
-
+	/* Output num_args + args arrays */
+	_produce_offloadargs_array(offload_callsite_xtraargs, oc);
+	
 	/* 7) Now that clause xlitems were used, get rid of the OmpStmt
 	 */
-	ast_free(op.thestmt);          /* Get rid of the OmpStmt */
+	ast_free(op.thestmt); /* Get rid of the OmpStmt */
 
 	/* 8) Prepare the task data environment, if needed.
 	 */
 	if (deps || nowait)
-		xformtask = targettask(producedc, devicestm, deps, nowait, oc.usedvars);
-	/* Insert the variable generated for the device id (and any tasking stuff) */
-	ast_stmt_prepend(*producedc, devicestm);
-
-	/* 9) Store the generated code
+		xformtask = targetTask 
+		          = targettask(producedc, devicestm, deps, nowait, oc.usedvars);
+		          
+	/* 9) add declaration for deviceID variable and wrap code in a loop which 
+	 *    checks for offloading success 
 	 */
-	ast_parentize(targtree);
-	newtarget->tree = ast_stmt_copy(targtree);
-	newtarget->newglobals = targnewglobals;
-	newtarget->rep_struct = repstruct_pin;
-	newtarget->functionName = strdup(op.functionName);
-	newtarget->next = Targets;
-	Targets = newtarget;
+	_make_it_fallback_to_hostdev(*producedc);
+	ast_stmt_in_place_prepend(*producedc, devicestm);
+
+	/* 10) Prepend all __ompi_XXX var initdecls (if they exist)
+	 */
+	clexpr_var_prepend_initdecl(CLV_NUM_TEAMS_MAX, *producedc);
+	clexpr_var_prepend_initdecl(CLV_NUM_TEAMS_MIN, *producedc);
+	clexpr_var_prepend_initdecl(CLV_TEAMS_THREAD_LIMIT, *producedc);
+	clexpr_var_prepend_initdecl(CLV_THREAD_LIMIT, *producedc);
+	clexpr_var_prepend_initdecl(CLV_NUM_THREADS, *producedc);
+
+	clexpr_vars_reset();
+
+	/* 11) Store the generated code
+	 */
+	ast_parentize(kernel->kfuncstmt[xformingFor]);
+	analyze_pointerize_decltarg_varsfuncs(kernel->kfuncstmt[xformingFor]);
+	kernel->kfuncname[xformingFor] = strdup(op.functionName);
+
+	if (xformingForHOST)
+		kernel->rep_struct = repstruct_pin;
+
+	/* Add the host wrapper to the outfuncs
+	 */
+	bld_outfuncs_add(Symbol(oc.wrapperName), oc.wrapper, currfunc);
 
 	/* Let the runtime know about this kernel */
 	bld_autoinits_add(
 		Expression(
 			FunctionCall(
-				IdentName("ort_kerneltable_add"),
-				CommaList(String(basename), IdentName(newtarget->functionName))
+				IdentName("_ort_kernfunc_register"),
+				CommaList(String(
+					strdupquoted(str_string(kernel->kfilename[xformingFor]))
+				), 
+				IdentName(kernel->kfuncname[xformingFor]))
 			)
 		)
 	);
 
-	targtree       = NULL;
-	targnewglobals = NULL;
-
 	if (xformtask)
 	{
 		taskopt_e bak = taskoptLevel;
-
 		taskoptLevel = OPT_NONE;
 		ast_stmt_parent(parent, *t);
 		ast_stmt_xform(t);
 		taskoptLevel = bak;
+		targetTask = false;
 	}
 }

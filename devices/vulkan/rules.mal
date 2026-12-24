@@ -1,0 +1,16 @@
+#
+# MAL rules for the vulkan device
+#
+
+flavors = [
+	"devpart-noomp",
+	"devpart", 
+]
+
+nodes = [
+	openmp = {
+		has(openmp),
+		true: "devpart",
+		false: "devpart-noomp"
+	}
+]

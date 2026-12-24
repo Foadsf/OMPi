@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_types.h */
@@ -26,14 +26,31 @@
 #define __AST_TYPES_H__
 
 #include "ast.h"
+#include "ast_vars.h"
+#include "dg.h"
+#include "callgraph.h"
 
+extern void ast_xt_barebones_substitute(astspec *spec, astdecl *decl);
+extern void ast_xt_barebones_decl(astdecl d);
+extern void ast_xt_suedecl_xform(aststmt *d);
+extern void ast_xt_declaration_xform(aststmt *t);
+extern void ast_xt_free_retired();
+extern int  ast_xt_decl_depends_on_sue(astdecl decl);
+extern int  ast_xt_spec_depends_on_sue(astspec spec);
+extern int  ast_xt_symbol_depends_on_sue(symbol s);
+#define ast_xt_has_sue(s,d) (ast_xt_spec_depends_on_sue(s) || ast_xt_decl_depends_on_sue(d))
+extern void ast_xt_dlist_array2pointer(aststmt d);
+extern void ast_xt_decl_array2pointer(astdecl d);
 
-typedef enum { NORMAL = 0, SHORT, LONG, LONGLONG } nt_size;
-typedef enum { SIGNED = 0, UNSIGNED } nt_sign;
-typedef enum { UBOOL = 0, CHAR, INT, FLOAT, DOUBLE } nt_basetype;
+extern astdecl ast_xt_concrete_to_abstract_declarator(astdecl orig);
+extern astdecl ast_xt_abstract_to_concrete_declarator(astdecl orig, astdecl bd);
 
-nt_size     speclist_size(astspec s);
-nt_sign     speclist_sign(astspec s);
-nt_basetype speclist_basetype(astspec s);
+extern aststmt multi2single_stmt(astspec spec, astdecl decl);
+
+/* SUE dependency graph */
+extern dg_t     *suedg_graph_from_globals();
+extern void      suedg_add_from_ast(dg_t *g, aststmt t, set(cgfun) cf);
+extern set(vars) suedg_get_used_global_sues(dg_t *g);
+extern aststmt   suedg_declare_used_globals(dg_t *g);
 
 #endif

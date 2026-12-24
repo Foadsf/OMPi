@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* x_thrpriv.c */
@@ -29,6 +29,7 @@
 #include "ast_free.h"
 #include "ast_xform.h"
 #include "ast_copy.h"
+#include "ast_assorted.h"
 #include "ast_vars.h"
 #include "x_thrpriv.h"
 #include "x_clauses.h"
@@ -189,7 +190,7 @@ void xform_threadprivate(aststmt *t)
 	decls = thrpriv_handlelist((*t)->u.omp->directive->u.varlist);
 	ast_ompcon_free((*t)->u.omp);
 	*t = (decls != NULL) ? BlockList(decls, v) : v;
-	ast_stmt_parent(parent, *t);
+	(*t)->parent = parent;
 }
 
 
@@ -209,7 +210,6 @@ void tp_fix_funcbody_gtpvars(aststmt t)
 
 	if (t == NULL || t->body == NULL) return;
 
-
 	for (e = analyze_find_gtp_vars(t)->first; e; e = e->next)
 	{
 		/* Get actual var */
@@ -222,7 +222,7 @@ void tp_fix_funcbody_gtpvars(aststmt t)
 		       InitDecl(
 		         decl_topointer(decl_rename(ast_decl_copy(v->decl), e->key)),
 		         FunctionCall(
-		           IdentName("ort_get_thrpriv"),
+		           IdentName("_ort_get_thrpriv"),
 		           Comma3(
 		             UOAddress(IdentName(_tpkey)),
 		             Sizeof(Identifier(s)),
@@ -234,15 +234,11 @@ void tp_fix_funcbody_gtpvars(aststmt t)
 		if (!l)
 			l = st;
 		else
-		{
 			l = BlockList(p = l, st);
-			p->parent = st->parent = l;          /* parentize correctly */
-		}
 	}
 	if (l)
 	{
 		t->body = BlockList(l, p = t->body);
-		p->parent = l->parent = t->body;
 		t->body->parent = t;
 	}
 }
@@ -256,9 +252,9 @@ void tp_fix_funcbody_gtpvars(aststmt t)
  * @param base    where we intialize from (normally, Identifier(e->key))
  * @param baseisptr is a flag to denote that base is a pointer or not
  *                in the non-pointer case we get:
- *                   newvar = ort_get_thrpriv(<orig_key>, sizeof(base), &base)
+ *                   newvar = _ort_get_thrpriv(<orig_key>, sizeof(base), &base)
  *                else:
- *                   newvar = ort_get_thrpriv(<orig_key>, sizeof(*base), base)
+ *                   newvar = _ort_get_thrpriv(<orig_key>, sizeof(*base), base)
  * 
  * @return A declaration statement.
  */
@@ -270,7 +266,7 @@ aststmt tp_declaration(stentry e, symbol newvar, astexpr base, bool baseisptr)
 	    InitDecl(
 	      decl_topointer(decl_rename(ast_decl_copy(e->decl), newvar)),
 	      FunctionCall(
-	        IdentName("ort_get_thrpriv"),
+	        IdentName("_ort_get_thrpriv"),
 	        Comma3(
 	          UOAddress(Identifier(tp_key_name(e))),
 	          Sizeof(baseisptr ? Deref(Parenthesis(base)) : base),

@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* str.c -- A simple streaming string structure by PPG */
@@ -55,7 +55,8 @@ str Str(char *s)
 	b->buf    = NULL;
 	b->allox  = 0;
 	b->pos    = 0;
-	(s == NULL) || str_printf(b, "%s", s);
+	if (s) 
+		str_printf(b, "%s", s);
 	return ((str) b);
 }
 
@@ -80,6 +81,13 @@ static int _strbuf_grow(str_t b, int atleast)
 	if (b->buf != NULL) return (0);
 	b->allox = 0;
 	return (-1);
+}
+
+
+void str_reserve(str s, int size) 
+{
+	if (((str_t) s)->allox < size)
+		_strbuf_grow(s, size);
 }
 
 

@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /*
@@ -43,35 +43,50 @@
 #include "ast_csource.h"
 #include "ast_xform.h"
 #include "ast_show.h"
-#include "x_types.h"
+#include "ast_types.h"
+#include "ast_xformrules.h"
 #include "x_target.h"
 #include "x_task.h"
+#include "x_clauserules.h"
 #include "cfg.h"
+#include "tac.h"
+#include "sem.h"
 #include "callgraph.h"
 #include "str.h"
 #include "config.h"
-#include "git_version.h"
+#include "x_reduction.h"
+#include "x_requires.h"
+#include "codetargs.h"
+#ifdef OMPI_REMOTE_OFFLOADING
+	#include "roff_config.h"
+#endif
 
-
-static aststmt ast;          /* The AST we use as our original */
-symtab         stab;         /* Our symbol table */
-bool           testingmode;  /* For internal testing only */
-char           *filename;    /* The file we parse */
-char           advert[256];  /* A string added to the top of generated files */
+static aststmt ast;           /* The AST we use as our original */
+symtab         stab;          /* Our symbol table */
+bool           testingmode;   /* For internal testing only */
+char           *filename;     /* The file we parse */
+char           *filename_noext; /* The file we parse, without the extension */
+char           advert[1024];  /* A string added to the top of generated files */
 
 #ifdef PORTABLE_BUILD
-static char *InstallPath; 
+	char InstallPath[PATHSIZE], LibDir[PATHSIZE];
 #endif
 
 /* This is for taking care of main() in the parsed code;
  * OMPi generates its own main() and replaces the original one.
  */
 char *MAIN_NEWNAME   = "__original_main";  /* Rename the original main */
-bool hasMainfunc     = false; /* true if main() function is defined in the file */
+bool hasMainfunc     = false; /* true if main() is defined in the file */
+bool includes_omph   = false; /* true if user program included <omp.h> */
+bool knowMemcpy      = false; /* true if memcpy() prototype exists */
+bool knowMemset      = false; /* true if memset() prototype exists */
 bool needMemcpy      = false; /* true if generated code includes memcpy()s */
 bool needMemset      = false; /* true if generated code includes memset()s */
 bool needLimits      = false; /* true if need limits.h constants (min/max) */
 bool needFloat       = false; /* true if need float.h constants (min/max) */
+bool needKernDimsEnc = false; /* true if need kernel dimension encoding */
+bool enablePortability = false; /* true if user app compiled with --portable */
+bool forceInitOrt    = false; /* true if we must generate an _ort_init call */
 bool nonewmain       = false; /* If true, we won't output a new "main()" */
 bool processmode     = false; /* If true, turn on process mode */
 bool threadmode      = false; /* Will become true by default */
@@ -84,67 +99,18 @@ bool oldReduction    = false; /* Force newer reduction code */
 bool enableAutoscope = false; /* No auto scoping analysis */
 int  mainfuncRettype = 0;     /* 0 = int, 1 = void */
 taskopt_e taskoptLevel = OPT_FAST;  /* Task code optimizations for speed */
+bundling_e bundleKernels = BUNDLE_NONE; /* No kernel bundling unless told so */
 
-static str modstr;        /* String containing all used module names */
-static int usedmods;      /* # used modules */
+str devtargs;      /* String containing all used module names; for codetargs */
+str modstr;        /* String containing all used module names quoted; only used 
+                      as an option for ort_init(). */
+int usedmods;      /* Number of used modules */
 
-
-void append_new_main()
-{
-	if (!hasMainfunc) return;
-	
-#ifdef PORTABLE_BUILD
-	/* Pass the installation path before the first module name */
-	str_insert(modstr, 0, "\"");
-	str_insert(modstr, 0, InstallPath);
-	str_insert(modstr, 0, ", \"");
-#else
-	if (usedmods == 0)
-		modstr = Str(", \"dummy\"");
-#endif
-	
-	A_str_truncate();
-	str_printf(strA(),
-	           "/* OMPi-generated main() */\n"
-	           "int %s(int argc, char **argv)\n{\n",
-	           nonewmain ? "__ompi_main" : "main");
-
-	if (mainfuncRettype == 0)
-	{
-		if (enableOpenMP || testingmode || processmode)
-			str_printf(strA(),
-			           "  int _xval = 0;\n\n"
-			           "  ort_initialize(&argc, &argv, 0, %d%s);\n"
-			           "  _xval = (int) %s(argc, argv);\n"
-			           "  ort_finalize(_xval);\n"
-			           "  return (_xval);\n",
-			           usedmods, str_string(modstr), MAIN_NEWNAME);
-		else
-			str_printf(strA(),
-			           "  int _xval = 0;\n\n"
-			           "  _xval = (int) %s(argc, argv);\n"
-			           "  return (_xval);\n", MAIN_NEWNAME);
-	}
-	else
-	{
-		if (enableOpenMP || testingmode || processmode)
-			str_printf(strA(),
-			           "  ort_initialize(&argc, &argv, 0, %d%s);\n"
-			           "  %s(argc, argv);\n"
-			           "  ort_finalize(0);\n"
-			           "  return (0);\n",
-			           usedmods, str_string(modstr), MAIN_NEWNAME);
-		else
-			str_printf(strA(),
-			           "  %s(argc, argv);\n"
-			           "  return (0);\n", MAIN_NEWNAME);
-	}
-	str_printf(strA(), "}\n");
-
-	ast = BlockList(ast, Verbatim(strdup(A_str_string())));
-	ast->u.next->parent = ast;   /* Parentize correctly */
-	ast->body->parent = ast;
-}
+int __needs_devices = 0;
+int __has_devfuncs = 0;
+int __has_onlydecltarg = 0;
+int __has_ompfuncs = 0;
+int __has_ompxfuncs = 0;
 
 
 /*
@@ -162,20 +128,24 @@ typedef enum {
 	OPTION(nomp),         OPTION(nox),         OPTION(oldred), 
 	OPTION(nolineno),     OPTION(showdbginfo), OPTION(usemod),
 	OPTION(taskopt0),     OPTION(taskopt1),    OPTION(taskopt2),
-	OPTION(drivecar),     OPTION(autoscope),
+	OPTION(drivecar),     OPTION(autoscope),   OPTION(rtlibred),
+	OPTION(portable),     OPTION(initort),     OPTION(bundlebins),
+	OPTION(bundlesrcs),
 	OPTION(lastoption)    /* dummy */
 } option_t;
 
-char *optnames[] = {
+static char *optnames[] = {
 	OPTNAME(nomain),      OPTNAME(procs),       OPTNAME(threads),
 	OPTNAME(nomp),        OPTNAME(nox),         OPTNAME(oldred),
 	OPTNAME(nolineno),    OPTNAME(showdbginfo), OPTNAME_L(usemod),
 	OPTNAME(taskopt0),    OPTNAME(taskopt1),    OPTNAME(taskopt2),
-	OPTNAME(drivecar),    OPTNAME(autoscope)
+	OPTNAME(drivecar),    OPTNAME(autoscope),   OPTNAME(rtlibred),
+	OPTNAME(portable),    OPTNAME(initort),     OPTNAME(bundlebins),
+	OPTNAME(bundlesrcs)
 };
 
 
-void showopts()
+static void showopts()
 {
 	int i;
 
@@ -183,8 +153,7 @@ void showopts()
 		fprintf(stderr, "\t%s\n", optnames[i]);
 }
 
-
-option_t optid(char *arg)
+static option_t optid(char *arg)
 {
 	int i;
 
@@ -201,19 +170,52 @@ option_t optid(char *arg)
 }
 
 
+static int check_for_codetarg_cmdarg(char *arg)
+{
+	char *p;
+	for (p=arg+2 /* skip -- */; *p != '-'; p++)
+		;
+	if (*p == '-')
+		return codetarg_id_len(arg+2, p-(arg+2));
+	else
+		return -1;
+}
+
+
+/* Catch any option that starts with --<modname> 
+ */
+static int getdevopts(int argc, char **argv)
+{
+	int err = 0, dt, i;
+
+	for (i = 0; i < argc; i++)
+		if ((dt = check_for_codetarg_cmdarg(argv[i])) >= 0)
+			if ((err = codetarg_cmdarg(dt, argv[i] + 2))) 
+				break;
+
+	return err;
+}
+
+static
 int getopts(int argc, char **argv)
 {
 	int i = 0;
 
 #ifdef PORTABLE_BUILD
-	/* In portable builds the 1st argument is the installation path */
-	InstallPath = argv[0];
+	/* In portable builds the 1st argument is the library installation path */
+	strncpy(LibDir, argv[0], PATHSIZE - 1);
 	argc--;
 	argv++;
-	fprintf(stderr, "InstallPath=%s, argc=%d, *argv=%s\n", InstallPath, argc, *argv);
+
+	strncpy(InstallPath, argv[0], PATHSIZE - 1);
+	argc--;
+	argv++;
+	// fprintf(stderr, "LibDir=%s, InstallPath=%s, argc=%d, *argv=%s\n", LibDir, InstallPath, argc, *argv);
 #endif
 	
+	devtargs = Strnew();
 	modstr = Strnew();
+	
 	for (i = 0; i < argc; i++)
 		switch ( optid(argv[i]) )
 		{
@@ -234,13 +236,19 @@ int getopts(int argc, char **argv)
 			case OPTION(showdbginfo): showdbginfo = true; break;
 			case OPTION(drivecar):    analyzeKernels = true; break;
 			case OPTION(oldred):      oldReduction = true; break;
+			case OPTION(rtlibred):    red_codegen_style = REDCODE_RTLIB; break;
 			case OPTION(autoscope):   enableAutoscope = true; break;
+			case OPTION(bundlebins):  bundleKernels = BUNDLE_BINS; break;
+			case OPTION(bundlesrcs):  bundleKernels = BUNDLE_SRCS; break;
+			case OPTION(portable):    enablePortability = true; break;
+			case OPTION(initort):     forceInitOrt = true; break;
 			case OPTION(usemod):
+				str_printf(devtargs, "%s ", argv[i]+strlen(OPTNAME_L(usemod)));
 				str_printf(modstr, ", \"%s\"", argv[i]+strlen(OPTNAME_L(usemod)) );
 				usedmods++;
-			  break;
+				break;
 			default:
-				return (1);
+				return (0);
 		};
 	return (0);
 }
@@ -248,53 +256,76 @@ int getopts(int argc, char **argv)
 
 static void reveal_inside_info()
 {
-		fprintf(stderr, ">> package = %s\n", PACKAGE_STRING);
+	fprintf(stderr, ">> package = %s-%s\n", PKG_NAME, PKG_VERSION);
 #ifdef PORTABLE_BUILD
-		fprintf(stderr, ">> this is a portable build\n");
+	fprintf(stderr, ">> this is a portable build\n");
 #endif
 #ifdef MODULES_CONFIG
-		fprintf(stderr, ">> configured modules: %s\n", MODULES_CONFIG);
+	fprintf(stderr, ">> configured modules:   %s\n", MODULES_CONFIG);
 #endif
-		fprintf(stderr, ">> sizes of int, long, ptr: %d, %d, %d\n", 
-			SIZEOF_INT, SIZEOF_LONG, SIZEOF_CHAR_P);
-#ifdef TLS_KEYWORD
-		fprintf(stderr, ">> thread-local storage (TLS) is available\n");
+#ifdef ENABLE_KERNEL_BUNDLING
+	fprintf(stderr, ">> kernel file bundling: enabled by default\n");
 #else
-		fprintf(stderr, ">> thread-local storage (TLS) is not available.\n");
+	fprintf(stderr, ">> kernel file bundling: disabled by default\n");
 #endif
-		fprintf(stderr, ">> _ompi __ompi__ <options>:\n");
-		showopts();
+	fprintf(stderr, ">> sizes of int, long, ptr:    %d, %d, %d\n", 
+	        SIZEOF_INT, SIZEOF_LONG, SIZEOF_CHAR_P);
+#ifdef TLS_KEYWORD
+	fprintf(stderr, ">> Thread-Local Storage: available\n");
+#else
+	fprintf(stderr, ">> Thread-Local Storage: unavailable.\n");
+#endif
+	fprintf(stderr, ">> _ompi __ompi__ <options>:\n");
+	showopts();
 }
 
 
 static
 int privatemode(int argc, char *argv[])
 {
-	enum { GV_STMT = 0, GV_EXPR, GV_PROG, CODE_STMT, CODE_EXPR, CFG_SHOW,
-		     CFG_SHOW_VERBOSE, CG_SHOW, SHOWINTS, PRVCMD_LAST /* dummy */
+	enum { 
+		SHOWINTS = 0, GV_STMT, GV_EXPR, GV_PROG, CODE_STMT, CODE_EXPR, CODE_PROG, 
+		SEM_DECL, SEM_EXPR, CFG_SHOW, CFG_SHOW_VERBOSE, CFG_SHOW_VERYVERBOSE, 
+		CG_SHOW, ALL_CL_RULES, ALL_DIR_RULES, SINGLE_CL_RULES, 
+		SINGLE_DIR_RULES, SEARCH_OMP, VARACC,
+		PRVCMD_LAST /* dummy */
 	} cmd;
 	struct { char *name, *info; } privcmds[] = {
-		{ "gv_stmt",   "print statement node parse tree" },
-		{ "gv_expr",   "print expression node parse tree" },
-		{ "gv_prog",   "print the AST of a whole program" },
-		{ "code_stmt", "print C code for the tree" },
-		{ "code_expr", "print C code for the tree" },
-		{ "cfg",       "print the CFG for the tree" },
-		{ "cfgv",      "print the CFG for the tree with full details" },
-		{ "cg",        "print the call graph of a whole program" },
-		{ "showints",  "show various internal infos" },
+		{ "showints",    "show various internal infos" },
+		{ "gv_stmt",     "print statement node parse tree" },
+		{ "gv_expr",     "print expression node parse tree" },
+		{ "gv_prog",     "print the AST of a whole program" },
+		{ "code_stmt",   "print C code for the tree" },
+		{ "code_expr",   "print C code for an expression" },
+		{ "code_prog",   "print C code for a whole program" },
+		{ "sem_decl",    "explain the semantics of a declaration statement" },
+		{ "sem_expr",    "give the type of an expression" },
+		{ "cfg",         "print the CFG for the tree" },
+		{ "cfgv",        "print the CFG for the tree, detailed" },
+		{ "cfgvv",       "print the CFG for the tree, more detailed" },
+		{ "cg",          "print the call graph of a whole program" },
+		{ "allclauses",  "show directives accepting each OpenMP clause" },
+		{ "alldirs",     "show clauses for every OpenMP directive" },
+		{ "clausedirs",  "show directives accepting the given OpenMP clause clause" },
+		{ "dirclauses",  "show clauses accepted by the given OpenMP directive" },
+		{ "searchomp",   "show all OpenMP entities that contain the given string" },
+		{ "varaccess",   "show variables accessed in an expression"}
 	};
 
-	char    tmp[256];
+	str     argstr = Strnew();
 	aststmt ast;
 	astexpr expr;
+	ompdirt_e directive;
+	ompclt_e clause;
+	char *s;
 
 	MAIN_NEWNAME = "main";    /* Do NOT change it!! */
 
 	if (argc < 3)
 	{
 	PRIVATEMODE_FAILURE:
-		fprintf(stderr, "Usage: %s __internal__ <command> [ file ]\n"
+		fprintf(stderr, "Usage: %s __internal__ <command> "
+		        "[ file | directive | clause]\n"
 		        "where <command> is one of the following:\n", argv[0]);
 		for (cmd = 0; cmd < PRVCMD_LAST; cmd++)
 			fprintf(stderr, "%11s   %s\n", privcmds[cmd].name, privcmds[cmd].info);
@@ -303,21 +334,72 @@ int privatemode(int argc, char *argv[])
 		return (1);
 	}
 	filename = (argc > 3) ? argv[3] : NULL;
+	filename_noext = filename ? strdup(filename) : NULL;
+	if (filename_noext)
+		if ((s = strrchr(filename_noext, '.')) != NULL) 
+			*s = 0;
+
+	if (argc > 3)  /* Get all late args into a single string */
+	{
+		int i;
+		
+		for (i = 3; i < argc; i++)
+		{
+			str_printf(argstr, "%s", argv[i]);
+			if (i != argc-1)
+				str_putc(argstr, ' ');
+		}
+	}
+
+	ast_initomp();
+	clr_init_rules();
+
 	for (cmd = 0; cmd < PRVCMD_LAST; cmd++)
 		if (strcmp(argv[2], privcmds[cmd].name) == 0)
 			break;
-	if (cmd == PRVCMD_LAST)
-		goto PRIVATEMODE_FAILURE;
-	if (cmd == SHOWINTS)
+	/* Check for 1st batch of private options */
+	switch(cmd)
 	{
-		reveal_inside_info();
-		return (1);
+		case PRVCMD_LAST:
+			goto PRIVATEMODE_FAILURE;
+		case SHOWINTS:
+			reveal_inside_info();
+			return (1);
+		case ALL_CL_RULES:
+			clr_print_all_clauses();
+			return (0);
+		case ALL_DIR_RULES:
+			clr_print_all_dirs();
+			return (0);
+		case SINGLE_CL_RULES:
+			if (argc < 4)
+				goto PRIVATEMODE_FAILURE;
+			if ((clause = clr_clause_id(str_string(argstr))) != OCNOCLAUSE)
+				clr_print_clause_dirs(clause);
+			return (0);
+		case SINGLE_DIR_RULES:
+			if (argc < 4)
+				goto PRIVATEMODE_FAILURE;
+			if ((directive = clr_dir_id(str_string(argstr))) != DCNONE)
+				clr_print_dir_clauses(directive);
+			return (0);
+		case SEARCH_OMP:
+			if (argc < 4)
+				goto PRIVATEMODE_FAILURE;
+			ast_search_omp(str_string(argstr));
+			return (0);
+		default:
+			break;
 	}
 
 	stab = Symtab();                            /* Create the symbol table */
 	symtab_put(stab, Symbol("__builtin_va_list"), TYPENAME);
 	symtab_put(stab, Symbol("__extension__"), TYPENAME);
+	symtab_put(stab, Symbol("__uint128_t"), TYPENAME);
+	symtab_put(stab, Symbol("_Float16"), TYPENAME);
+	symtab_put(stab, Symbol("__float128"), TYPENAME);
 	symtab_put(stab, Symbol("__func__"), IDNAME);
+	symtab_put(stab, Symbol("nullptr"), IDNAME);      /* C23 */
 
 	/* Read the file into a string */
 	if (1)
@@ -336,8 +418,10 @@ int privatemode(int argc, char *argv[])
 		}
 		else
 		{
-			fprintf(stderr, "Enter %s:\n", (cmd == GV_EXPR || cmd == CODE_EXPR) ?
-			                "expression" : "statement");
+			fprintf(stderr, "Enter %s:\n", 
+			                (cmd == GV_EXPR || cmd == CODE_EXPR || cmd == SEM_EXPR ||
+			                 cmd == VARACC) ?
+			                   "expression" : "statement");
 			if (!fgets(s, 1024, stdin))
 				exit_error(1, "fgets failed\n");
 			str_printf(strA(), "%s", s);
@@ -377,47 +461,229 @@ int privatemode(int argc, char *argv[])
 				printf("\n");
 			}
 			break;
+		case CODE_PROG:
+			ast = parse_transunit_string(A_str_string());
+			if (ast != NULL)
+			{
+				ast_csource(ast);
+				printf("\n");
+			}
+			break;
 		case CFG_SHOW:
 		case CFG_SHOW_VERBOSE:
+		case CFG_SHOW_VERYVERBOSE:
 			ast = parse_blocklist_string(A_str_string());
 			if (ast != NULL)
-				cfg_test(ast, (cmd == CFG_SHOW) ? 0 : 1);
+				cfg_test(ast, (cmd==CFG_SHOW) ? 0 : ((cmd==CFG_SHOW_VERBOSE) ? 1 : 2));
 			break;
 		case CG_SHOW:
 			ast = parse_transunit_string(A_str_string());
 			if (ast != NULL)
 				cg_call_graph_test(ast);
 			break;
+		case SEM_DECL:
+			ast = parse_blocklist_string(A_str_string());
+			if (ast != NULL && ast->type == DECLARATION)
+			{
+				semtype_t *l;
+				astspec sp = NULL;
+				astdecl de = IdentifierDecl(Symbol("dummy"));
+				
+				sem_type_show(
+					l = sem_declaration_type(ast->u.declaration.spec, 
+					                         ast->u.declaration.decl)
+				);
+				sem_type_to_declaration(l, &sp, &de, false);
+				printf("Typeof:\n");
+				printf("  Spec: "); if (sp) ast_spec_show(sp);
+				printf("\n  Decl: "); if (de) ast_decl_show(de);
+				printf("\n");
+#ifdef TEST_ABSTRACT_TO_CONCRETE_CONVERTER
+				/* int (*)[] */
+				sp = Declspec(SPEC_int);
+				de = AbstractDeclarator(NULL, ArrayDecl(ParenDecl(AbstractDeclarator(Declspec(SPEC_star), NULL)), NULL, NULL));
+				astdecl res, con;
+				con = Declarator(Declspec(SPEC_star), IdentifierDecl(Symbol("dummy")));
+				res = ast_xt_abstract_to_concrete_declarator(de, con);
+				printf("\nabstract declarator  = "); ast_decl_show(de);
+				printf("\nconcrete replacement = "); ast_decl_show(con);
+				printf("\nresultant declarator = "); ast_decl_show(res);
+				printf("\n");
+				/* (*x)[5] */
+				con = Declarator(NULL, ArrayDecl(ParenDecl(Declarator(Declspec(SPEC_star), IdentifierDecl(Symbol("x")))), NULL,  Constant("5")));
+				res = ast_xt_abstract_to_concrete_declarator(de, con);
+				printf("\nabstract declarator  = "); ast_decl_show(de);
+				printf("\nconcrete replacement = "); ast_decl_show(con);
+				printf("\nresultant declarator = "); ast_decl_show(res);
+				printf("\n");
+#endif
+			}
+			break;
+		case SEM_EXPR:
+			expr = parse_expression_string(A_str_string());
+			if (expr != NULL)
+			{
+				astspec sp = NULL;
+				astdecl de = NULL;
+				
+				if (sem_expr_typeof(expr, &sp, &de))
+				{
+					printf("\tTypeof is: ");
+					if (sp) { ast_spec_show(sp); printf(" "); }
+					if (de) ast_decl_show(de);
+					printf("\n");
+					
+					printf("\tA declaration: ");
+					sp = NULL; de = NULL;
+					sem_expr_typeof_declare(expr, Symbol("var"), &sp, &de);
+					if (sp) { ast_spec_show(sp); printf(" "); }
+					if (de) ast_decl_show(de);
+					printf(";\n");
+				}
+			}
+			break;
+		case VARACC:
+			expr = parse_expression_string(A_str_string());
+			if (expr != NULL)
+			{
+				acclist_t l = { NULL, 0 };
+				expr2acclist(expr, &l);
+				acclist_show(&l);
+				printf("\n");
+			}
+			break;
+		default:
+			break;
 	}
 	return (0);
 }
 
 
-#include "ort.defs"
-
-
-int main(int argc, char *argv[])
+/* Some initializations before creating the AST */
+static 
+void _initialize_compiler_parts()
 {
-	time_t  now;
-	int     r, includes_omph;
-	aststmt p;
-	        /* flag if def'ed in user code */
-	bool    knowMemcpy, knowMemset, knowSize_t;
-
-	/*
-	 * 1. Preparations
+	stab = Symtab();       /* Create the symbol table */
+	
+	/* Take care of GCC and other extensions */
+	symtab_put(stab, Symbol("__builtin_va_list"), TYPENAME);
+	symtab_put(stab, Symbol("__extension__"), TYPENAME);
+	symtab_put(stab, Symbol("__uint128_t"), TYPENAME);
+	symtab_put(stab, Symbol("_Float16"), TYPENAME);
+	symtab_put(stab, Symbol("__float128"), TYPENAME);
+	
+	/* This is a reserved identifier in C99; it is actually supposed to be
+	 * "declared" at the top of each function; we simply insert it
+	 * @ global scope so it is visible everywhere.
 	 */
+	symtab_put(stab, Symbol("__func__"), IDNAME);
+	symtab_put(stab, Symbol("nullptr"), IDNAME);      /* C23 */
 
+	ast_initomp();         /* Initialize OpenMP stuff */
+	clr_init_rules();      /* Clause rules located in omp/x_* files & ast.c */
+
+	codetargs_init(str_string(devtargs)); /* Prepare multi-target compilation */
+}
+
+
+/**
+ * Check for required runtime functionality 
+ */
+static 
+void find_required_functionality()
+{
+	set(cgfun) calledfuncs;
+	setelem(cgfun) e;
+	
+	/* The following lines are part of a general effort to know whether
+	 * the OMPi runtime and device functionality should be included.
+	 * The concept is that for simple applications that do not use any
+	 * OpenMP functionality, we need not initialize the OMPi runtime at all.
+	 * Likewise, if no target-related constructs or runtime calls are used,
+	 * we need not initialize the device functionality. 
+	 *
+	 * See also: add_reqfuncs() at ast_xform.c
+	 */
+	 
+	/* (1) Check if any omp_target_* or generally omp_* functions are used */
+	cg_find_defined_funcs(ast);   /* Discover all defined functions first */
+	calledfuncs = cg_find_called_funcs(ast);
+	
+	for (e = calledfuncs->first; e; e = e->next)
+	{
+		if ((strncmp(e->key->name, "omp_target", strlen("omp_target")) == 0) ||
+		    ((strcmp(e->key->name, "omp_get_num_devices") == 0)))
+		{
+			__has_devfuncs = 1;
+			if (__has_ompfuncs && __has_ompxfuncs) break; /* no need to continue */
+		}
+		else if (strncmp(e->key->name, "omp_", strlen("omp_")) == 0)
+		{
+			__has_ompfuncs = 1;
+			if (__has_devfuncs && __has_ompxfuncs) break; /* no need to continue */
+		}
+		else if (strncmp(e->key->name, "ompx_", strlen("ompx_")) == 0)
+		{
+			__has_ompxfuncs = 1;
+			if ((strstr(e->key->name, "device") != NULL) || 
+			    (strstr(e->key->name, "module") != NULL))
+			  __has_devfuncs = 1;
+			if (__has_devfuncs && __has_ompfuncs) break; /* no need to continue */
+		}
+	}
+		
+	/* (2) Fix the '__has_omp' flag */
+	if (!__has_omp)
+	{
+		if (__has_devfuncs)
+			__has_omp = 1;
+		else if (__has_decltarg)
+			__has_omp = __has_onlydecltarg = 1;
+	}
+
+	/* (3) The parser has left the symbol table at global scope; check stuff */
+	includes_omph = (symtab_get(stab, Symbol("omp_lock_t"), TYPENAME) != NULL);
+	knowMemcpy = (symtab_get(stab, Symbol("memcpy"), FUNCNAME) != NULL);
+	knowMemset = (symtab_get(stab, Symbol("memset"), FUNCNAME) != NULL);
+	
+#if 1
+	/* (4) Optionally force libort initialization */
+	/* Sometimes we need to intialize libort even if there is no main() in the
+	 * user program (e.g. in android). Thus, we force a call to _ort_init(). 
+	 */
+	if (forceInitOrt)
+	{
+		if (hasMainfunc)
+			warning("[warning]: --initort option ignored when main() is present.\n");
+		else
+			bld_autoinits_add(  /* _ort_init(NULL, NULL, 0, 0); */
+				FuncCallStmt(
+					"_ort_init", 
+					Comma4(NullExpr(), NullExpr(), ZeroExpr(), ZeroExpr())
+				)
+			);
+	}
+#endif
+}
+
+
+/**
+ * Get options, set working mode, initialize stuff
+ */
+static
+void _initializations(int argc, char *argv[])
+{
+	char *s;
 	if (argc < 2)
 	{
 	OMPI_FAILURE:
 		fprintf(stderr, "** %s should not be run directly; use %scc instead\n",
-		        argv[0], argv[0]);
-		return (20);
+		        argv[0], argv[0]+1);
+		exit(20);
 	}
-
+	
 	if (strcmp(argv[1], "__internal__") == 0)
-		return (privatemode(argc, argv));
+		exit(privatemode(argc, argv));
 	if (argc < 3)
 		goto OMPI_FAILURE;
 
@@ -431,170 +697,20 @@ int main(int argc, char *argv[])
 	
 	if (argc > 3 && getopts(argc - 3, argv + 3))
 		goto OMPI_FAILURE;
-		
+	
 	filename = argv[1];
+	filename_noext = strdup(filename);
+	if ((s = strrchr(filename_noext, '.')) != NULL) *s = 0;
+
 	if (!processmode) threadmode = true;  /* By default */
 
-	stab = Symtab();                            /* Create the symbol table */
-
-	/* Take care of GCC */
-	symtab_put(stab, Symbol("__builtin_va_list"), TYPENAME);
-	symtab_put(stab, Symbol("__extension__"), TYPENAME);
-
-	/* This is a reserved identifier in C99; it is actually supposed to be
-	 * "declared" at the top of each function; we simply insert it
-	 * @ global scope so it is visible everywhere.
+	_initialize_compiler_parts();
+	
+	/* Parse device options after codetargs initialization
+	 * (as it requires knowing all module names)
 	 */
-	symtab_put(stab, Symbol("__func__"), IDNAME);
-
-	/*
-	 * 2. Parse & get the AST
-	 */
-
-	ast = parse_file(filename, &r);
-	if (r) return (r);
-	if (ast == NULL)        /* Cannot open file */
-	{
-		fprintf(stderr, "Error opening file %s for reading!\n", filename);
-		return (30);
-	}
-
-	if ((!__has_omp || !enableOpenMP) && (!__has_ompix || !enableOmpix)
-	    && !hasMainfunc && !testingmode && !processmode)
-		return (33);          /* Leave it as is */
-
-	/*
-	 * 3. Transform & output
-	 */
-
-	/* The parser has left the symbol table at global scope; we must drain it */
-	includes_omph = (symtab_get(stab, Symbol("omp_lock_t"), TYPENAME) != NULL);
-	knowMemcpy = (symtab_get(stab, Symbol("memcpy"), FUNCNAME) != NULL);
-	knowMemset = (symtab_get(stab, Symbol("memset"), FUNCNAME) != NULL);
-	knowSize_t = (symtab_get(stab, Symbol("size_t"), TYPENAME) != NULL);
-	symtab_drain(stab);
-
-	if (hasMainfunc && (enableOpenMP || testingmode || processmode))
-	{
-		/* Need to declare the ort init/finalize functions */
-		p = parse_and_declare_blocklist_string(rtlib_onoff);
-		assert(p != NULL);
-		if (cppLineNo)
-			ast = BlockList(verbit("# 1 \"ort.onoff.defs\""), BlockList(p, ast));
-		else
-			ast = BlockList(p, ast);
-	}
-
-	if ((__has_omp  && enableOpenMP) ||
-	    (__has_ompix && enableOmpix) || testingmode || processmode)
-	{
-		aststmt prepend = NULL;
-
-		/* Runtime library definitions */
-		if (__has_omp && enableOpenMP)
-		{
-			/* If <omp.h> was not included, then we must define a few things */
-			if (includes_omph)
-				p = NULL;
-			else
-			{
-				p = parse_and_declare_blocklist_string(
-				      "#pragma omp declare target\n"     /* Necessary since 4.0 */
-				      "typedef void *omp_nest_lock_t;"   /* The only stuff we needed */
-				      "typedef void *omp_lock_t; "       /* from <omp.h> */
-				      "typedef enum omp_sched_t { omp_sched_static = 1,"
-				      "omp_sched_dynamic = 2,omp_sched_guided = 3,omp_sched_auto = 4"
-				      " } omp_sched_t;"
-				      "\n#pragma omp end declare target\n"
-				      "int omp_in_parallel(void); "
-				      "int omp_get_thread_num(void); "
-				      "int omp_get_num_threads(void); "
-				      "int omp_in_final(void); "
-				      "void *ort_memalloc(int size); "
-				      "void ort_memfree(void *ptr); "
-				    );
-				assert(p != NULL);
-				if (cppLineNo) p = BlockList(verbit("# 1 \"omp.mindefs\""), p);
-			}
-
-			/* Notice here that any types in omp.h will be defined *after* this */
-			prepend = parse_and_declare_blocklist_string(rtlib_defs);
-			assert(prepend != NULL);
-			if (cppLineNo)
-				prepend = BlockList(verbit("# 1 \"ort.defs\""), prepend);
-			if (p)
-				prepend = BlockList(p, prepend);
-			if (__has_affinitysched)
-				prepend = BlockList(prepend,
-				                    parse_and_declare_blocklist_string(
-				                      "int ort_affine_iteration(int *);"
-				                    ));
-
-			ast = BlockList(prepend, ast);
-		}
-
-		if (cppLineNo) ast = BlockList(verbit("# 1 \"%s\"", filename), ast);
-		ast = BlockList(ast, verbit("\n"));    /* Dummy node @ bottom */
-		ast->file = Symbol(filename);
-
-		ast_parentize(ast);    /* Parentize */
-		symtab_drain(stab);    /* Empty it; new globals will be traversed again */
-
-		cg_find_defined_funcs(ast);   /* Discover all defined functions first */
-		ast_xform(&ast);       /* The transformation phase */
-
-		time(&now);  /* Advertise us */
-		sprintf(advert, "/* File generated from [%s] by %s %s, %s"
-		                "$OMPi__nfo:%d\n*/",
-	                  filename, PACKAGE_NAME, GIT_VERSION, ctime(&now),
-	                  targetnum);
-		p = verbit(advert);    /* Comment @ top & other stuff */
-
-		if (needLimits)
-			p = BlockList(p, verbit("#include <limits.h>"));
-		if (needFloat)
-			p = BlockList(p, verbit("#include <float.h>"));
-		if (needMemcpy && !knowMemcpy)
-			p = BlockList(
-			      p,
-			      verbit("#if _WIN64 || __amd64__ || __X86_64__\n"
-			             "   extern void *memcpy(void*,const void*,unsigned long int);\n"
-			             "#else\n"
-			             "   extern void *memcpy(void*,const void*,unsigned int);\n"
-			             "#endif"
-			            )
-			    );
-		if (needMemset && !knowMemset)
-			p = BlockList(
-			      p,
-			      verbit("#if _WIN64 || __amd64__ || __X86_64__\n"
-			             "   extern void *memset(void*,int,unsigned long int);\n"
-			             "#else\n"
-			             "   extern void *memset(void*,int,unsigned int);\n"
-			             "#endif"
-			            )
-			    );
-
-		ast = BlockList(p, ast);
-	}
-	append_new_main();
-
-	cg_find_defined_funcs(ast);   /* The AST is finalized; mark all functions */
-
-	ast_show(ast);
-
-	if (usedmods)             /* No need otherwise */
-		produce_target_files(); /* IMPORTANT: global scope is still alive! */
-
-	if (testingmode)
-	{
-		/* Clean up (not needed actually; we do it only when testing)  */
-		ast_free(ast);
-		symtab_drain(stab);
-		symbols_allfree();
-		xt_free_retired();
-	}
-	return (0);
+	if (argc > 3 && getdevopts(argc - 3, argv + 3))
+		goto OMPI_FAILURE;
 }
 
 
@@ -614,4 +730,100 @@ void warning(char *format, ...)
 	va_start(ap, format);
 	vfprintf(stderr, format, ap);
 	va_end(ap);
+}
+
+
+int main(int argc, char *argv[])
+{
+	int     r;
+	aststmt p, b = NULL;
+
+	_initializations(argc, argv);
+	
+	/*
+	 * 1. Parse & get the AST
+	 */
+
+	ast = parse_file(filename, &r);
+	if (r) return (r);
+	if (ast == NULL)        /* Cannot open file */
+	{
+		fprintf(stderr, "Error opening file %s for reading!\n", filename);
+		return (30);
+	}
+	
+	find_required_functionality();
+	
+	if ((!__has_omp || !enableOpenMP) && (!__has_ompix || !enableOmpix)
+	    && !testingmode && !processmode)
+		return (33);          /* Leave it as is */
+
+	/*
+	 * 2. Transform
+	 */
+
+	symtab_drain(stab);     /* Drain the symbol table */
+	
+	bld_prepare_for_xform(&ast);   /* Prepare the AST */
+	if (__has_target)              /* Prepare for multiple targets */
+		codetargs_kernels_prepare();
+
+	if ((__has_omp  && enableOpenMP) || (__has_ompix && enableOmpix) 
+	    || testingmode || processmode)
+	{
+		symtab_drain(stab);    /* Empty it; new globals will be traversed again */
+	
+		ast_xform(&ast);       /* The transformation phase */
+
+		p = bld_top_comment(); /* Add top comment and needed stuff */ 
+		p = bld_add_needed_std_prototypes(p);
+		if ((__has_omp && enableOpenMP) && usedmods && bundleKernels)
+		{
+			b = Verbatim("");
+			p = BlockList(p, b);
+		}
+		ast = BlockList(p, ast);
+	}
+
+	/*
+	 * 3. Add final stuff and output
+	 */
+
+	/* Append new main() */
+	if (hasMainfunc)
+	{
+		ast = BlockList(ast, bld_new_main());
+	}
+	
+	cg_find_defined_funcs(ast);   /* The AST is finalized; mark all functions */
+
+	if (__has_omp && enableOpenMP && usedmods)
+	{
+		codetargs_kernels_generate_kernelfiles(); /* IMPORTANT: global scope is still alive! */
+		
+		/* Replace b with actual bubins tree; we do it after calling
+		 * cg_find_defined_funcs() to avoid bugs.
+		 */
+		if (bundleKernels)
+		{
+			if ((p = codetargs_kernels_bubins_tree()) != NULL)
+				*b = *p; /* replacement */
+		}
+	}
+
+	ast_show(ast);                /* Generate the output file */
+
+	if (__has_target)             /* Free all kernel-related data */
+		codetargs_kernels_free();
+
+	if (testingmode)
+	{
+		/* Clean up (not needed actually; we do it only when testing) */
+		ast_free(ast);
+		symtab_drain(stab);
+		symbols_allfree();
+		ast_xt_free_retired();
+	}
+	
+	return (0);
 }

@@ -1,0 +1,31 @@
+#!/bin/sh
+#
+# Returns default values for core meson options.
+# Current values:
+#
+#   optimization=2
+#   warning_level=1 (git) or 0 (non-git)
+#   debug=true (git) or false (non-git)
+#
+opt="$1" # the option
+case "$opt" in
+	"optimization")
+		echo "$opt=2"
+		;;
+	"warning_level")
+		if [ ! -z ".git" ]; then
+			echo "$opt=1"
+		else
+			echo "$opt=0"
+		fi
+		;;
+	"debug")
+		if [ ! -z ".git" ]; then
+			echo "$opt=true"
+		else
+			echo "$opt=false"
+		fi
+		;;
+	*)
+		;;
+esac

@@ -17,7 +17,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 /* ast_copy.h -- create a copy of an AST */
@@ -28,6 +28,10 @@
 #include "ast.h"
 
 #define ast_copy(t) ast_stmt_copy(t)
+
+#define CopyPosInfo(to,from) \
+	if ((to)) { (to)->l = (from)->l; (to)->c = (from)->c; (to)->file = (from)->file; }
+
 extern astexpr   ast_expr_copy(astexpr tree);
 extern aststmt   ast_stmt_copy(aststmt stmt);
 extern astdecl   ast_decl_copy(astdecl tree);
@@ -38,11 +42,13 @@ extern ompdir    ast_ompdir_copy(ompdir tree);
 extern ompclause ast_ompclause_copy(ompclause tree);
 extern ompxli    ast_ompxli_copy(ompxli xl);
 
-/* Special versions that discard storage class specifiers; the first one
- * adds an "int" if what remains is empty.
+/* Special versions that discard storage class specifiers and type qualifiers; 
+ * the non-"asis" versions add an "int" if what remains is empty.
  */
 extern astspec ast_spec_copy_nosc(astspec tree);
 extern astspec ast_spec_copy_nosc_asis(astspec tree);
+extern astspec ast_spec_copy_nosc_notq_asis(astspec tree);
+extern astspec ast_spec_copy_nosc_notq(astspec tree);
 
 /* OMPi-extensions
  */

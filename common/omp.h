@@ -16,7 +16,7 @@
 
   You should have received a copy of the GNU General Public License
   along with OMPi; if not, write to the Free Software
-  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
 #ifndef __OMP_H__
@@ -50,7 +50,15 @@ typedef enum omp_sched_t
 	omp_sched_static = 1,
 	omp_sched_dynamic = 2,
 	omp_sched_guided = 3,
-	omp_sched_auto = 4
+	omp_sched_auto = 4,
+#if defined(_OMPI_OMP_EXT) || defined(OMPI_XTRA_LOOPSCHEDS)
+  omp_sched_trapezoid = 1234,
+  omp_sched_taper,
+  omp_sched_fsc,
+  omp_sched_factoring,
+  omp_sched_factoring2,
+  omp_sched_profiling
+#endif
 } omp_sched_t;
 
 /* proc bind values */
@@ -100,7 +108,11 @@ double omp_get_wtick(void);
 
 /* OpenMP 3.0 
  */
-void omp_set_schedule(omp_sched_t kind, int chunk);
+#if defined(_OMPI_OMP_EXT) || defined(OMPI_XTRA_LOOPSCHEDS)
+  void omp_set_schedule(omp_sched_t kind, ...);
+#else
+  void omp_set_schedule(omp_sched_t kind, int chunk);
+#endif
 void omp_get_schedule(omp_sched_t *kind, int *chunk);
 int  omp_get_thread_limit(void);
 void omp_set_max_active_levels(int levels);
@@ -119,6 +131,7 @@ int  omp_in_final(void);
 int             omp_get_cancellation(void);
 omp_proc_bind_t omp_get_proc_bind(void);
 int             omp_get_num_teams(void);
+int             omp_get_max_teams(void);
 int             omp_get_team_num(void);
 int             omp_is_initial_device(void);
 
@@ -136,6 +149,7 @@ void omp_set_default_device(int device_num);
 int  omp_get_default_device(void);
 int  omp_get_initial_device(void);
 int  omp_get_num_devices(void);
+int  omp_get_device_num(void);
 
 /* OpenMP 5.0
  */
@@ -145,12 +159,22 @@ void          omp_display_affinity(const char *format);
 unsigned long omp_capture_affinity(char *buffer, unsigned long size,
 		const char *format);
 
+/* OpenMP 5.1
+ */
+void omp_set_num_teams(int num_teams);
+int  omp_get_max_teams(void);
+int  omp_get_teams_thread_limit(void);
+void omp_set_teams_thread_limit(int thread_limit);
+
 #pragma omp end declare target
+
+/* OpenMP 5.1 */
+void omp_display_env(int verbose);
 
 /* device memory routines */
 int  omp_target_is_present(void *ptr, int devid);
 void *omp_target_alloc(unsigned long size, int devid);
-void omp_target_free(void *devaddr, int devid);
+void omp_target_free(void *umedaddr, int devid);
 int  omp_target_memcpy(void *dst, void *src, unsigned long length, 
                        unsigned long dst_off, unsigned long src_off, 
                        int dst_devid, int src_devid);
@@ -162,6 +186,19 @@ int  omp_target_memcpy_rect(void *dst, void *src, unsigned long elemsize,
 int omp_target_associate_ptr(void *hostptr, void *devptr, 
                          unsigned long size, unsigned long devoff, int devid);
 int omp_target_disassociate_ptr(void *hostptr, int devid);
+
+/* OpenMP Extensions - module routines */
+
+/* OMPi device management API */
+int   ompx_device_get_node(int global_device_id, int *local_device_id);
+char *ompx_device_get_module(int global_device_id, int *modrel_device_id);
+int   ompx_get_device_of_node(int node_index, int local_device_id);
+int   ompx_get_device_of_module(char *module_name, int modrel_device_id);
+int   ompx_get_node_num_devices(int node_index);
+int   ompx_get_module_num_devices(char *module_name);
+int   ompx_get_module_num_devices_in_node(char *module_name, int node_index, 
+                                          int *global_device_id);
+int   ompx_get_available_device(char *module_name);
 
 #ifdef __cplusplus
 }
