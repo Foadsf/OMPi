@@ -27,6 +27,9 @@
 #include <assert.h>
 #include "symtab.h"
 #include "ast_print.h"
+#include "ompi.h"
+#include "ast_xform.h"
+#include "codetargs.h"
 
 static str bf = NULL;  /* Everything is printed on this buffer */
 
@@ -410,6 +413,14 @@ static void ast_expr_prn(astexpr tree)
 			str_printf(bf, " }");
 			break;
 		case CASTEXPR:
+			if (xformingFor == CODETARGID(vulkan))   /* GLSL: type(expr) */
+			{
+				ast_decl_prn(tree->u.dtype);
+				str_printf(bf, "(");
+				ast_expr_prn(tree->left);
+				str_printf(bf, ")");
+				break;
+			}
 			str_printf(bf, "(");
 			ast_decl_prn(tree->u.dtype);
 			str_printf(bf, ") ");
