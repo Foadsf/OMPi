@@ -379,8 +379,15 @@ void ast_stmt_xform(aststmt *t)
 			}
 			else                           /* Normal; has paramtypelist */
 			{
+				bool stored = (f->spec == (*t)->u.declaration.spec);
+
 				ast_xt_barebones_substitute(&((*t)->u.declaration.spec),
 										&((*t)->u.declaration.decl));
+				if (stored)   /* The originals may have been freed */
+				{
+					f->spec = (*t)->u.declaration.spec;
+					f->decl = (*t)->u.declaration.decl;
+				}
 				/* Take care of array params *before* declaring them */
 				ast_xt_decl_array2pointer((*t)->u.declaration.decl->decl->u.params);
 				ast_declare_function_params((*t)->u.declaration.decl);/* decl manualy */

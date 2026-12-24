@@ -28,6 +28,8 @@
 #include "codetargs.h"
 #include "ast_xformrules.h"
 #include "ast_xform.h"
+#include "ast_copy.h"
+#include "symtab.h"
 #include "x_parallel.h"
 #include "x_assorted_vk.h"
 #include "x_distribute_vk.h"
@@ -166,16 +168,21 @@ static char *skipped_funcs[] = {
 	NULL
 };
 
+static void _vulkan_func_adjust(aststmt t);
+
 aststmt _vulkan_filterfunc(symbol fsym)
 {
 	int i;
+	aststmt proto;
 
 	for (i = 0; skipped_funcs[i]; i++)
 		if (strcmp(skipped_funcs[i], fsym->name) == 0)
 			return NULL;
 
 	/* All other cases: just return a copy of the prototype */
-	return xform_clone_funcdecl(fsym);
+	if ((proto = xform_clone_funcdecl(fsym)) != NULL)
+		_vulkan_func_adjust(proto);
+	return proto;
 }
 
 
@@ -191,6 +198,10 @@ static void _check_and_convert_types(astspec s, void *state, int ignore)
 {
 	if (s->type == SPECLIST) /* e.g. unsigned char */
 	{
+		/* e.g. const uint32_t, or already converted; see _replace_usertype() */
+		if (speclist_getspec(s, USERTYPE, 0) != NULL)
+			return;
+
 		/* unsigned char | signed char */
 		if (speclist_basetype(s) == CHAR_T) 
 		{
@@ -270,6 +281,34 @@ static void _check_and_convert_types(astspec s, void *state, int ignore)
 }
 
 
+/* GLSL has no typedefs. A user type which is just another name for a basic C
+ * type (e.g. uint32_t) is replaced by that type; anything else (pointers, 
+ * arrays, structures) is left alone.
+ */
+static void _replace_usertype(astspec s, void *state, int ignore)
+{
+	astspec  t = s, copy;
+	stentry  e;
+
+	do
+	{
+		e = symtab_get(stab, t->name, TYPENAME);
+		if (e == NULL || e->spec == NULL ||
+		    e->decl == NULL || e->decl->spec != NULL ||            /* pointer */
+		    e->decl->decl == NULL || e->decl->decl->type != DIDENT)
+			return;
+		if (speclist_getspec(e->spec, SUE, 0) != NULL)
+			return;
+	}
+	while ((t = speclist_getspec(e->spec, USERTYPE, 0)) != NULL);
+
+	copy = ast_spec_copy_nosc(e->spec);
+	*s = *copy;
+	free(copy);
+	_check_and_convert_types(s, NULL, PREVISIT);
+}
+
+
 static void _vk_typecheck_convert(aststmt t)
 {
 	travopts_t trops;
@@ -277,7 +316,33 @@ static void _vk_typecheck_convert(aststmt t)
 	trops.when = PREVISIT;
 	trops.specc.spec_c = _check_and_convert_types;
 	trops.specc.speclist_c = _check_and_convert_types;
+	trops.specc.usertype_c = _replace_usertype;
 	ast_stmt_traverse(t, &trops);
+}
+
+
+/* GLSL functions cannot be static, extern or inline */
+static void _remove_func_specifiers(astspec s)
+{
+	if (s->type == SPECLIST)
+	{
+		_remove_func_specifiers(s->body);
+		_remove_func_specifiers(s->u.next);
+	}
+	else if (s->type == STCLASSSPEC || 
+	         (s->type == SPEC && s->subtype == SPEC_inline))
+		*s = *(Usertype(Symbol("")));
+}
+
+
+/* For functions called from a kernel (definitions and prototypes) */
+static void _vulkan_func_adjust(aststmt t)
+{
+	if (t->type != FUNCDEF && t->type != DECLARATION)
+		return;
+	if (t->u.declaration.spec)
+		_remove_func_specifiers(t->u.declaration.spec);
+	_vk_typecheck_convert(t);
 }
 
 
@@ -287,15 +352,17 @@ void _vulkan_topcom_adjust(aststmt t, str s)
 	_vk_typecheck_convert(t);
 	if (_vk_used_long_double)
 		warning("[warning]: Vulkan targets do not support long double types.\n");
-	if (_vk_requires_int8)
-	{
-		str_printf(s, "#extension GL_EXT_shader_8bit_storage : require\n");
-		str_printf(s, "#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require\n");
-	}
-	if (_vk_requires_int16)
-		str_printf(s, "#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require\n");
-	if (_vk_requires_int64)
-		str_printf(s, "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n");
+	/* The kernel body has been checked; the functions it calls have not, so 
+	 * they may need any of the extensions.
+	 */
+	str_printf(s, "#extension GL_EXT_shader_8bit_storage : %s\n"
+	              "#extension GL_EXT_shader_explicit_arithmetic_types_int8 : %s\n",
+	              _vk_requires_int8 ? "require" : "enable",
+	              _vk_requires_int8 ? "require" : "enable");
+	str_printf(s, "#extension GL_EXT_shader_explicit_arithmetic_types_int16 : %s\n",
+	              _vk_requires_int16 ? "require" : "enable");
+	str_printf(s, "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : %s\n",
+	              _vk_requires_int64 ? "require" : "enable");
 }
 
 
@@ -329,6 +396,8 @@ void __codetarg_vulkan_init()
 	codetarg_set_filterfunc(CODETARGID(vulkan), _vulkan_filterfunc);
 	codetarg_set_adjuster(CODETARGID(vulkan), 
 	                      ADJ_SHARED_STRUCT, (void (*)(void)) _vulkan_shared_adjust);
+	codetarg_set_adjuster(CODETARGID(vulkan), 
+	                      ADJ_FUNCTION, (void (*)(void)) _vulkan_func_adjust);
 	codetarg_set_adjuster(CODETARGID(vulkan), 
 	                      ADJ_TOPCOMMENT, (void (*)(void)) _vulkan_topcom_adjust);
 	codetarg_set_adjuster(CODETARGID(vulkan), 

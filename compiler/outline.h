@@ -169,7 +169,7 @@ typedef struct _outline_parameters
 	bool structbased;
 	
 	//The name of the new function
-	char functionName[20];
+	char functionName[64];
 
 	// We call this to build the expression which calls the outlined function
 	// If NULL, then the outlined function will be called directly

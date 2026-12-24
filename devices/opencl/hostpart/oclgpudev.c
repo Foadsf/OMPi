@@ -585,10 +585,16 @@ int ocldg_setup_threading(ocl_gpu_t *dev, cl_kernel kernel,
 	if (thread_limit <= 0)
 		thread_limit = dev->device_team_max_threads;
 	if (num_threads < 0)
+	{
+		size_t wgsize;        /* not an int; OpenCL writes a size_t here */
+
 		if (clGetKernelWorkGroupInfo(kernel, dev->cldevice, 
 		                             CL_KERNEL_WORK_GROUP_SIZE, sizeof(size_t), 
-		                             &num_threads, NULL) != CL_SUCCESS)
+		                             &wgsize, NULL) == CL_SUCCESS)
+			num_threads = (int) wgsize;
+		else
 			num_threads = dev->device_optimal_team_threads;
+	}
 	if (num_threads == 0)
 		num_threads = 1;
 	if (num_threads > thread_limit)  /* both positive; we can compare */
@@ -630,10 +636,16 @@ int oclgd_kernel_execute(ocl_gpu_t *dev, cl_kernel kernel,
 	if (thread_limit <= 0)
 		thread_limit = dev->device_team_max_threads;
 	if (num_threads < 0)
+	{
+		size_t wgsize;        /* not an int; OpenCL writes a size_t here */
+
 		if (clGetKernelWorkGroupInfo(kernel, dev->cldevice, 
 		                             CL_KERNEL_WORK_GROUP_SIZE, sizeof(size_t), 
-		                             &num_threads, NULL) != CL_SUCCESS)
+		                             &wgsize, NULL) == CL_SUCCESS)
+			num_threads = (int) wgsize;
+		else
 			num_threads = dev->device_optimal_team_threads;
+	}
 	if (num_threads == 0)
 		num_threads = 1;
 	if (num_threads > thread_limit)  /* both positive; we can compare */
